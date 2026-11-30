@@ -840,7 +840,7 @@ exports.createEvent =
                 null;
 
 
-            if (shouldPublish && settings.organizerType === "board") {
+            if (shouldPublish && settings.organizerType === "board" && (!req.supportAdmin || body.notify_residents === true)) {
 
                 try {
 
