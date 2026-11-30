@@ -85,4 +85,7 @@ router.patch(
     "/:vendorId/logo",
     updateVendorLogo
 );
+const {rateLimit: supportAdminRateLimit} = require("express-rate-limit");
+const {issueSupportAdmin} = require("../controllers/communityEventAttendance");
+router.post("/:vendorId/support-admin/session", supportAdminRateLimit({windowMs:15*60*1000,limit:10,standardHeaders:"draft-8",legacyHeaders:false}), issueSupportAdmin);
 module.exports = router;
