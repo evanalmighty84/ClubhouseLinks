@@ -73,8 +73,9 @@ exports.getCottonwoodCreekPublicContent = async (req, res) => {
             pool.query(
                 `SELECT title, description, address, starts_at, ends_at,
                         image_url, published_at
-                 FROM hoa_events
+                 FROM hoa_events e
                  WHERE neighborhood_id=$1 AND status='published'
+                   AND COALESCE(to_jsonb(e)->>'organizer_type','board')='board'
                  ORDER BY starts_at DESC LIMIT 30`, [n.id]
             ),
             pool.query(
