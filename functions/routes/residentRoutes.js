@@ -223,4 +223,12 @@ router.patch(
 
 
 
+const eventAttendance = require("../controllers/communityEventAttendance");
+const {createEvent: createCommunityEvent} = require("../controllers/hoaBoardMemberController");
+const {rateLimit: eventRateLimit} = require("express-rate-limit");
+const eventWriteLimit = eventRateLimit({windowMs:60*1000,limit:30,standardHeaders:"draft-8",legacyHeaders:false});
+router.post("/:residentId/community-events", eventWriteLimit, eventAttendance.requireEventActor, createCommunityEvent);
+router.get("/:residentId/community-events/:eventId/rsvp", eventAttendance.requireEventActor, eventAttendance.myRsvp);
+router.post("/:residentId/community-events/:eventId/rsvp", eventWriteLimit, eventAttendance.requireEventActor, eventAttendance.setRsvp);
+
 module.exports = router;
