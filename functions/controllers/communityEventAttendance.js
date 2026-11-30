@@ -1,0 +1,131 @@
+"use strict";
+const pool = require("../db/db");
+const jwt = require("jsonwebtoken");
+
+const issuer = "clubhouse-links-events";
+const audience = "hoa-events";
+function problem(res, status, error) { return res.status(status).json({success:false,error}); }
+
+// Called only AFTER Twilio has verified possession of this phone.
+async function issueEventToken(phone, residentId) {
+    const secret = process.env.JWT_SECRET || "";
+    if (secret.length < 32 || !Number.isSafeInteger(Number(residentId)) || Number(residentId)<1) return null;
+    const digits = String(phone).replace(/\D/g,"").slice(-10);
+    if (digits.length !== 10) return null;
+    const result = await pool.query(
+        `SELECT id, neighborhood_id FROM hoa_residents
+          WHERE id=$1 AND approval_status='approved'
+          AND RIGHT(REGEXP_REPLACE(COALESCE(phone,''),'[^0-9]','','g'),10)=$2`,
+        [Number(residentId),digits]);
+    if (!result.rows.length) return null;
+    const row = result.rows[0];
+    return jwt.sign({scope:"hoa:events",neighborhood_id:row.neighborhood_id},secret,
+      {subject:String(row.id),algorithm:"HS256",issuer,audience,expiresIn:"1h"});
+}
+
+async function requireEventActor(req,res,next) {
+    try {
+        const secret=process.env.JWT_SECRET||"";
+        if(secret.length<32) return problem(res,503,"Event verification is not configured.");
+        const match=/^Bearer (\S+)$/.exec(req.get("Authorization")||"");
+        if(!match) return problem(res,401,"Verify your resident phone before changing events.");
+        let claims;
+        try { claims=jwt.verify(match[1],secret,{algorithms:["HS256"],issuer,audience}); }
+        catch (_) { return problem(res,401,"Your event verification has expired."); }
+        if(claims.scope!=="hoa:events" || claims.sub!==String(req.params.residentId))
+            return problem(res,403,"Event account does not match.");
+        const result=await pool.query(`SELECT r.id,r.neighborhood_id,r.board_of_directors,
+            n.name AS neighborhood_name,n.city,n.state
+            FROM hoa_residents r JOIN hoa_neighborhoods n ON n.id=r.neighborhood_id
+            WHERE r.id=$1 AND r.approval_status='approved' AND r.neighborhood_id=$2`,
+            [claims.sub,claims.neighborhood_id]);
+        if(!result.rows.length) return problem(res,403,"Approved neighborhood membership is required.");
+        req.eventActor=result.rows[0];
+        next();
+    } catch(e) { console.error("Event authorization:",e.message); return problem(res,500,"Unable to verify event access."); }
+}
+
+function eventSettings(body) {
+    const organizerType=body.organizer_type==="board"?"board":"resident";
+    const parseLimit=(v)=> {
+        if(v===null || v===undefined || v==="") return null;
+        if(!Number.isSafeInteger(Number(v)) || Number(v)<1 || Number(v)>100000)
+            throw new Error("Attendance limits must be positive whole numbers.");
+        return Number(v);
+    };
+    const min=parseLimit(body.minimum_attendees), max=parseLimit(body.maximum_attendees);
+    if(min!==null && max!==null && min>max) throw new Error("Minimum attendance cannot exceed capacity.");
+    const deadline=body.rsvp_deadline ? new Date(body.rsvp_deadline) : null;
+    if(deadline && !Number.isFinite(deadline.getTime())) throw new Error("Invalid RSVP deadline.");
+    return {organizerType,min,max,deadline,enabled:body.rsvp_enabled!==false,guests:body.allow_guests!==false};
+}
+
+// Only aggregate counts are added to the existing public-facing event objects.
+async function attachAttendance(events, neighborhoodId) {
+    const ids=events.filter(e=>!e.event_source || e.event_source==="hoa_event").map(e=>e.id);
+    if(!ids.length) return events;
+    const available=await pool.query("SELECT to_regclass('public.hoa_event_rsvps') AS table_name");
+    if(!available.rows[0].table_name) return events;
+    const result=await pool.query(`SELECT e.id,e.organizer_type,e.minimum_attendees,e.maximum_attendees,
+       e.rsvp_enabled,e.allow_guests,e.rsvp_deadline,
+       COALESCE(SUM(1+r.guest_count) FILTER (WHERE r.status='going'),0)::integer AS attendee_count
+       FROM hoa_events e LEFT JOIN hoa_event_rsvps r ON r.event_id=e.id
+       WHERE e.id=ANY($1::bigint[]) AND e.neighborhood_id=$2 GROUP BY e.id`,[ids,neighborhoodId]);
+    const byId=new Map(result.rows.map(e=>[String(e.id),e]));
+    return events.map(e=> {
+        const extra=(!e.event_source||e.event_source==="hoa_event")?byId.get(String(e.id)):null;
+        return extra?{...e,...extra,id:e.id,event_source:"hoa_event"}:e;
+    });
+}
+
+async function myRsvp(req,res) {
+    try {
+        const result=await pool.query(`SELECT r.status,r.guest_count FROM hoa_events e
+         LEFT JOIN hoa_event_rsvps r ON r.event_id=e.id AND r.resident_id=$2
+         WHERE e.id=$1 AND e.neighborhood_id=$3 AND e.status='published'`,
+         [req.params.eventId,req.eventActor.id,req.eventActor.neighborhood_id]);
+        if(!result.rows.length)return problem(res,404,"Event not found.");
+        return res.json({success:true,rsvp:result.rows[0]});
+    }catch(e){console.error("Event RSVP read:",e.message);return problem(res,500,"Unable to load your RSVP.");}
+}
+
+async function setRsvp(req,res) {
+    const status=req.body?.status;
+    const guests=Number(req.body?.guest_count??0);
+    if(!["going","cancelled"].includes(status)||!Number.isSafeInteger(guests)||guests<0||guests>20)
+        return problem(res,400,"Choose a valid RSVP and guest count (0–20).");
+    if(!/^\d+$/.test(req.params.eventId)) return problem(res,400,"Invalid event.");
+    let client;
+    try {
+        client=await pool.connect();
+        await client.query("BEGIN");
+        const result=await client.query(`SELECT * FROM hoa_events
+          WHERE id=$1 AND neighborhood_id=$2 AND status='published' FOR UPDATE`,
+          [req.params.eventId,req.eventActor.neighborhood_id]);
+        const e=result.rows[0];
+        const reject=async (code,message)=>{await client.query("ROLLBACK");return problem(res,code,message);};
+        if(!e) return await reject(404,"Event not found.");
+        if(status==="going"){
+            if(!e.rsvp_enabled || new Date(e.starts_at)<=new Date() ||
+               (e.rsvp_deadline && new Date(e.rsvp_deadline)<=new Date()))
+                return await reject(409,"Sign-ups are closed.");
+            if(!e.allow_guests && guests>0)return await reject(400,"This event does not allow guests.");
+            const count=await client.query(`SELECT COALESCE(SUM(1+guest_count),0)::integer AS total
+             FROM hoa_event_rsvps WHERE event_id=$1 AND resident_id<>$2 AND status='going'`,
+             [e.id,req.eventActor.id]);
+            if(e.maximum_attendees!==null && count.rows[0].total+1+guests>e.maximum_attendees)
+                return await reject(409,"Not enough spaces remain.");
+        }
+        await client.query(`INSERT INTO hoa_event_rsvps(event_id,resident_id,guest_count,status)
+          VALUES($1,$2,$3,$4) ON CONFLICT(event_id,resident_id)
+          DO UPDATE SET guest_count=EXCLUDED.guest_count,status=EXCLUDED.status,updated_at=NOW()`,
+          [e.id,req.eventActor.id,status==="going"?guests:0,status]);
+        const count=await client.query(`SELECT COALESCE(SUM(1+guest_count),0)::integer AS total
+         FROM hoa_event_rsvps WHERE event_id=$1 AND status='going'`,[e.id]);
+        await client.query("COMMIT");
+        return res.json({success:true,attendee_count:count.rows[0].total,status});
+    }catch(e){if(client)await client.query("ROLLBACK").catch(()=>{});console.error("Event RSVP:",e.message);return problem(res,500,"Unable to save RSVP.");}
+    finally{if(client)client.release();}
+}
+
+module.exports={issueEventToken,requireEventActor,eventSettings,attachAttendance,myRsvp,setRsvp};
