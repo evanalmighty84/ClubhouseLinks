@@ -5,6 +5,7 @@
 const express = require("express");
 
 const router = express.Router();
+const eventAttendance = require("../controllers/communityEventAttendance");
 
 const {
     getEvents,
@@ -41,6 +42,7 @@ const {
  */
 router.get(
     "/:residentId/events",
+    eventAttendance.optionalEventActor,
     getEvents
 );
 
