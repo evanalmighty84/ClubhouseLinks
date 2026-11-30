@@ -128,4 +128,8 @@ async function setRsvp(req,res) {
     finally{if(client)client.release();}
 }
 
-module.exports={issueEventToken,requireEventActor,eventSettings,attachAttendance,myRsvp,setRsvp};
+function optionalEventActor(req,res,next) {
+    if(!req.get("Authorization")) return next();
+    return requireEventActor(req,res,next);
+}
+module.exports={issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp};
