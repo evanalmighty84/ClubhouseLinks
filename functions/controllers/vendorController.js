@@ -723,9 +723,20 @@ exports.getVendorProfile = async (req, res) => {
             });
         }
 
+        const communities = await pool.query(
+            `SELECT n.id, n.name, n.city, n.state
+              FROM hoa_neighborhoods n
+              JOIN hoa_vendors v ON v.id = $1 AND v.active = TRUE
+              WHERE n.id = v.neighborhood_id OR EXISTS (
+                  SELECT 1 FROM hoa_community_vendors cv
+                  WHERE cv.vendor_id = v.id AND cv.neighborhood_id = n.id AND cv.active = TRUE
+              )
+              ORDER BY n.name, n.id`,
+            [vendorId]
+        );
         return res.json({
             success: true,
-            vendor: result.rows[0]
+            vendor: { ...result.rows[0], communities: communities.rows }
         });
     } catch (error) {
         console.error(
