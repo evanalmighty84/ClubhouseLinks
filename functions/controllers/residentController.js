@@ -936,7 +936,7 @@ exports.signupResident = async (req, res) => {
         const cleanAddress = isReviewSignup ? "" : String(address || "").trim();
         const addressForDb = cleanAddress || null;
 
-        const cleanInviteCode = String(invite_code || "")
+        const cleanInviteCode = String(isReviewSignup ? process.env.GOOGLE_REVIEW_INVITE_CODE : (invite_code || ""))
             .trim()
             .toUpperCase();
 
