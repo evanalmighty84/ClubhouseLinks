@@ -2424,6 +2424,7 @@ exports.getResidentEvents =
 
                 AND e.status =
                     'published'
+                AND ($2::boolean OR COALESCE(to_jsonb(e)->>'organizer_type','board')='board')
 
 
             UNION ALL
@@ -2616,7 +2617,7 @@ exports.getResidentEvents =
                 id ASC
         `,
                     [
-                        resident.neighborhood_id
+                        resident.neighborhood_id, Boolean(req.eventActor)
                     ]
                 );
 
