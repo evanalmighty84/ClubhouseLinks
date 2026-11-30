@@ -1,6 +1,7 @@
 "use strict";
 const pool = require("../db/db");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
 
 const issuer = "clubhouse-links-events";
 const audience = "hoa-events";
@@ -23,6 +24,41 @@ async function issueEventToken(phone, residentId) {
       {subject:String(row.id),algorithm:"HS256",issuer,audience,expiresIn:"1h"});
 }
 
+// Vendor 35 administrative access is deliberately separate from ordinary support.
+async function supportDeviceAuthorized(deviceId) {
+    const {rows} = await pool.query(`SELECT vd.id FROM hoa_vendor_devices vd
+        JOIN hoa_vendors v ON v.id=vd.vendor_id
+        WHERE vd.id=$1 AND v.id=35 AND v.active=TRUE AND v.can_support_residents=TRUE
+          AND vd.active=TRUE AND vd.support_device=TRUE`,[deviceId]);
+    return rows.length === 1;
+}
+async function issueSupportAdmin(req,res) {
+    try {
+        if (String(req.params.vendorId)!=="35") return problem(res,403,"Administrator access is unavailable.");
+        const secret=process.env.JWT_SECRET||"";
+        const key=process.env.SUPPORT_ADMIN_KEY||"";
+        if(secret.length<32||key.length<32) return problem(res,503,"Administrator verification is not configured.");
+        const supplied=String(req.body?.admin_key||"");
+        const hash=v=>crypto.createHash("sha256").update(v).digest();
+        if(!crypto.timingSafeEqual(hash(supplied),hash(key))) return problem(res,403,"Administrator verification failed.");
+        const device=String(req.body?.device_token||"").trim().toLowerCase();
+        const residentId=Number(req.body?.resident_id);
+        if(!/^[a-f0-9]{32,256}$/.test(device)||!Number.isSafeInteger(residentId)||residentId<1)
+            return problem(res,400,"Invalid device or resident.");
+        const {rows}=await pool.query(`SELECT vd.id AS device_id,r.id,r.neighborhood_id,r.board_of_directors
+          FROM hoa_vendor_devices vd JOIN hoa_vendors v ON v.id=vd.vendor_id
+          CROSS JOIN hoa_residents r
+          WHERE v.id=35 AND v.active=TRUE AND v.can_support_residents=TRUE
+          AND vd.active=TRUE AND vd.support_device=TRUE AND vd.device_token=$1
+          AND r.id=$2 AND r.approval_status='approved' AND r.neighborhood_id IS NOT NULL LIMIT 1`,[device,residentId]);
+        if(!rows.length) return problem(res,403,"Authorized support device and approved resident required.");
+        const row=rows[0];
+        const claims={neighborhood_id:row.neighborhood_id,support_vendor_id:35,support_device_id:String(row.device_id)};
+        const sign=(scope,iss,aud)=>jwt.sign({...claims,scope},secret,{subject:String(row.id),algorithm:"HS256",issuer:iss,audience:aud,expiresIn:"15m"});
+        return res.json({success:true,event_access_token:sign("hoa:events",issuer,audience),
+            board_access_token:row.board_of_directors===true?sign("hoa:roster","clubhouse-links-board","hoa-roster"):null});
+    }catch(e){console.error("Support admin verification:",e.name);return problem(res,500,"Unable to verify administrator access.");}
+}
 async function requireEventActor(req,res,next) {
     try {
         const secret=process.env.JWT_SECRET||"";
@@ -40,6 +76,10 @@ async function requireEventActor(req,res,next) {
             WHERE r.id=$1 AND r.approval_status='approved' AND r.neighborhood_id=$2`,
             [claims.sub,claims.neighborhood_id]);
         if(!result.rows.length) return problem(res,403,"Approved neighborhood membership is required.");
+        if(claims.support_vendor_id!==undefined){
+            if(claims.support_vendor_id!==35 || !await supportDeviceAuthorized(claims.support_device_id)) return problem(res,403,"Administrator device is no longer authorized.");
+            req.supportAdmin=true;
+        }
         req.eventActor=result.rows[0];
         next();
     } catch(e) { console.error("Event authorization:",e.message); return problem(res,500,"Unable to verify event access."); }
@@ -132,4 +172,4 @@ function optionalEventActor(req,res,next) {
     if(!req.get("Authorization")) return next();
     return requireEventActor(req,res,next);
 }
-module.exports={issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp};
+module.exports={issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
