@@ -2,6 +2,7 @@
 const express = require("express");
 
 const router = express.Router();
+const eventAttendance = require("../controllers/communityEventAttendance");
 const { getCottonwoodCreekPublicContent, getResidentAnnouncements } =
     require('../controllers/communitySiteController');
 
@@ -106,6 +107,7 @@ router.post(
 );
 router.get(
     "/events/:residentId",
+    eventAttendance.optionalEventActor,
     getResidentEvents
 );
 router.get(
@@ -223,7 +225,6 @@ router.patch(
 
 
 
-const eventAttendance = require("../controllers/communityEventAttendance");
 const {createEvent: createCommunityEvent} = require("../controllers/hoaBoardMemberController");
 const {rateLimit: eventRateLimit} = require("express-rate-limit");
 const eventWriteLimit = eventRateLimit({windowMs:60*1000,limit:30,standardHeaders:"draft-8",legacyHeaders:false});
