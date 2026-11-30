@@ -84,6 +84,9 @@ async function requireBoardSession(req, res, next) {
         claims.scope !== 'hoa:roster')
         return err(res, 403, 'Invalid board session');
     try {
+        if(claims.support_vendor_id!==undefined && (claims.support_vendor_id!==35 ||
+            !await require("./communityEventAttendance").supportDeviceAuthorized(claims.support_device_id)))
+            return err(res,403,"Administrator device is no longer authorized");
         const board = await boardRecord(req.params.boardId);
         if (!board || Number(board.neighborhood_id) !== Number(claims.neighborhood_id))
             return err(res, 403, 'Board membership has changed');
