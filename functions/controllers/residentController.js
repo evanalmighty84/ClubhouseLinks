@@ -311,6 +311,24 @@ const twilioClient = twilio(
 
 const verifyServiceSid = process.env.TWILIO_VERIFY_SERVICE_SID;
 
+// Google Play review is restricted to a fictional NANP number and an isolated
+// resident-only neighborhood. No board/event credentials are issued here.
+const reviewPhone = '+12145550148';
+function reviewEnabled() {
+    return process.env.GOOGLE_REVIEW_ENABLED === 'true' &&
+        /^\d{6}$/.test(process.env.GOOGLE_REVIEW_CODE || '') &&
+        (process.env.JWT_SECRET || '').length >= 32 &&
+        !!process.env.GOOGLE_REVIEW_INVITE_CODE &&
+        /^[1-9]\d*$/.test(process.env.GOOGLE_REVIEW_NEIGHBORHOOD_ID || '');
+}
+function reviewToken(phone) {
+    return jwt.sign({scope: 'google-review-signup', phone,
+        review_phone: '000' + require('crypto').randomInt(0, 10000000).toString().padStart(7, '0')},
+        process.env.JWT_SECRET, {algorithm: 'HS256', expiresIn: '15m',
+        issuer: 'clubhouse-links-review', audience: 'review-signup'});
+}
+
+
 function normalizeUSPhoneToE164(value) {
     const digits = String(value || "").replace(/\D/g, "");
 
@@ -352,6 +370,10 @@ function normalizeUSPhoneToE164(value) {
 
 exports.sendPhoneVerification = async (req, res)=> {
     try {
+        if (normalizeUSPhoneToE164(req.body?.phone) === reviewPhone) {
+            if (!reviewEnabled()) return res.status(403).json({success:false,error:'Review access is unavailable.'});
+            return res.json({success:true,status:'pending',phone:reviewPhone});
+        }
         if (!verifyServiceSid) {
             console.error("TWILIO_VERIFY_SERVICE_SID is not configured.");
 
@@ -397,6 +419,13 @@ exports.sendPhoneVerification = async (req, res)=> {
 
 exports.checkPhoneVerification = async (req, res)=> {
     try {
+        if (normalizeUSPhoneToE164(req.body?.phone) === reviewPhone) {
+            const code = String(req.body?.code || '').trim();
+            if (!reviewEnabled() || code !== process.env.GOOGLE_REVIEW_CODE)
+                return res.status(400).json({success:false,verified:false,error:'That verification code is incorrect or expired.'});
+            return res.json({success:true,verified:true,phone:reviewPhone,
+                review_signup_token:reviewToken(reviewPhone)});
+        }
         if (!verifyServiceSid) {
             console.error("TWILIO_VERIFY_SERVICE_SID is not configured.");
 
@@ -891,8 +920,20 @@ exports.signupResident = async (req, res) => {
 
         const cleanFirstName = String(first_name || "").trim();
         const cleanLastName = String(last_name || "").trim();
-        const cleanPhone = normalizePhone(phone);
-        const cleanAddress = String(address || "").trim();
+        let cleanPhone = normalizePhone(phone);
+        const isReviewSignup = normalizeUSPhoneToE164(phone) === reviewPhone;
+        if (isReviewSignup) {
+            try {
+                if (!reviewEnabled()) throw new Error("disabled");
+                const token = jwt.verify(String(req.body?.review_signup_token || ""), process.env.JWT_SECRET,
+                    {algorithms:["HS256"],issuer:"clubhouse-links-review",audience:"review-signup"});
+                if (token.scope !== "google-review-signup" || token.phone !== reviewPhone || !/^000\d{7}$/.test(token.review_phone)) throw new Error("invalid");
+                cleanPhone = token.review_phone;
+            } catch (_) { return res.status(403).json({success:false,error:"Verify the review phone again."}); }
+        } else if (/^000\d{7}$/.test(cleanPhone)) {
+            return res.status(403).json({success:false,error:"Invalid phone."});
+        }
+        const cleanAddress = isReviewSignup ? "" : String(address || "").trim();
         const addressForDb = cleanAddress || null;
 
         const cleanInviteCode = String(invite_code || "")
@@ -946,6 +987,12 @@ exports.signupResident = async (req, res) => {
         }
 
         invite = inviteResult.rows[0];
+        if (isReviewSignup && (cleanInviteCode !== process.env.GOOGLE_REVIEW_INVITE_CODE.trim().toUpperCase() || invite.code_type !== "resident" || invite.grants_board_access === true || Number(invite.neighborhood_id) !== Number(process.env.GOOGLE_REVIEW_NEIGHBORHOOD_ID))) {
+            return res.status(403).json({success:false,error:"Use the dedicated review community invite code."});
+        }
+        if (!isReviewSignup && process.env.GOOGLE_REVIEW_INVITE_CODE && cleanInviteCode === process.env.GOOGLE_REVIEW_INVITE_CODE.trim().toUpperCase()) {
+            return res.status(403).json({success:false,error:"This invite is reserved for app review."});
+        }
 
         isResidentCode =
             invite.code_type === "resident";
@@ -1061,6 +1108,10 @@ exports.signupResident = async (req, res) => {
                 ]
             );
 
+            if (isReviewSignup && existingResult.rows.length) {
+                await client.query("ROLLBACK");
+                return res.status(409).json({success:false,error:"Start a fresh review verification."});
+            }
             if (existingResult.rows.length) {
                 const existingResident =
                     existingResult.rows[0];
