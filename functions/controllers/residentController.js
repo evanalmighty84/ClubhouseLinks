@@ -1,6 +1,7 @@
 
 const pool = require('../db/db');
 const jwt = require("jsonwebtoken");
+const communityEvents = require("./communityEventAttendance");
 const cloudinary = require("cloudinary").v2;
 const { dispatchHouseImageBuild } = require("../services/codemagicHouseImageDispatch");
 const notificationService =
@@ -459,10 +460,12 @@ exports.checkPhoneVerification = async (req, res)=> {
                 );
             }
         }
+        const eventAccessToken = req.body?.event_resident_id ? await communityEvents.issueEventToken(phone, req.body.event_resident_id) : null;
         return res.status(200).json({
             success: true,
             verified: true,
             phone,
+            ...(eventAccessToken ? {event_access_token: eventAccessToken} : {}),
             ...(boardAccessToken ? {board_access_token: boardAccessToken} : {})
         });
     } catch (error) {
@@ -2643,7 +2646,7 @@ exports.getResidentEvents =
                     },
 
                     events:
-                    eventsResult.rows
+                    await communityEvents.attachAttendance(eventsResult.rows, resident.neighborhood_id)
                 });
 
 
