@@ -4,6 +4,7 @@
 
 const pool =
     require("../db/db");
+const communityEvents = require("./communityEventAttendance");
 
 const cloudinary =
     require("cloudinary").v2;
@@ -303,8 +304,7 @@ exports.getEvents =
                         hoaMember.state
                     },
 
-                    events:
-                    result.rows
+                    events: await communityEvents.attachAttendance(result.rows, hoaMember.neighborhood_id)
                 });
 
         } catch (error) {
@@ -401,10 +401,7 @@ exports.createEvent =
              * ---------------------------------------------
              */
 
-            const hoaMember =
-                await getAuthorizedHoaMember(
-                    residentId
-                );
+            const hoaMember = req.eventActor || await getAuthorizedHoaMember(residentId);
 
 
             if (!hoaMember) {
@@ -427,6 +424,10 @@ exports.createEvent =
 
             const body =
                 req.body || {};
+            let settings;
+            try { settings = communityEvents.eventSettings(req.eventActor ? body : {organizer_type:"board"}); }
+            catch(e) { return res.status(400).json({success:false,error:e.message}); }
+            if(settings.organizerType==="board" && hoaMember.board_of_directors!==true) return res.status(403).json({success:false,error:"HOA board access is required."});
 
 
             const title =
@@ -582,6 +583,8 @@ exports.createEvent =
             }
 
 
+            if(settings.deadline && settings.deadline > startsAt) return res.status(400).json({success:false,error:"RSVP deadline must be before the event starts."});
+            if(req.eventActor && startsAt <= new Date()) return res.status(400).json({success:false,error:"Choose a future event date."});
             /*
              * ---------------------------------------------
              * Upload optional event image
@@ -681,7 +684,7 @@ exports.createEvent =
 
                         created_at,
 
-                        updated_at
+                        updated_at, organizer_type, minimum_attendees, maximum_attendees, rsvp_enabled, allow_guests, rsvp_deadline
                     )
 
                     VALUES
@@ -716,7 +719,7 @@ exports.createEvent =
 
                         NOW(),
 
-                        NOW()
+                        NOW(), $12, $13, $14, $15, $16, $17
                     )
 
                         RETURNING
@@ -770,7 +773,8 @@ exports.createEvent =
 
                         eventStatus,
 
-                        "HOA Event"
+                        settings.organizerType === "board" ? "HOA Event" : "Resident-organized Event",
+                        settings.organizerType, settings.min, settings.max, settings.enabled, settings.guests, settings.deadline
                     ]
                 );
 
@@ -835,7 +839,7 @@ exports.createEvent =
                 null;
 
 
-            if (shouldPublish) {
+            if (shouldPublish && settings.organizerType === "board") {
 
                 try {
 
