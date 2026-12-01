@@ -28,10 +28,35 @@ router.get('/demo-events', async (req, res) => {
                 AND e.ends_at >= NOW()
               ORDER BY e.starts_at, e.id LIMIT 12`);
         res.set('Cache-Control', 'public, max-age=60');
-        return res.json({success:true, events:rows});
+        return res.json({success:true, events:rows.map(e => ({...e,id:Number(e.id)}))});
     } catch (err) {
         console.error('Demo event feed:', err.message);
         return res.status(500).json({success:false,error:'Unable to load sample events.'});
+    }
+});
+
+
+// Vendor-facing public event feed: official board events only, matching public community site visibility.
+// No resident-created events, RSVP identities, or private account data are returned.
+router.get('/vendor-public-events/:vendorId', async (req,res) => {
+    const id=Number(req.params.vendorId);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({success:false,error:'Invalid vendor'});
+    try {
+        const pool=require('../db/db');
+        const {rows}=await pool.query(`SELECT e.id,e.title,e.description,e.address,e.starts_at,e.ends_at,
+            e.image_url,e.status,e.organizer_type,e.minimum_attendees,e.maximum_attendees,
+            FALSE AS rsvp_enabled,'hoa_event' AS event_source,n.name AS neighborhood_name,n.city,n.state
+            FROM hoa_events e JOIN hoa_neighborhoods n ON n.id=e.neighborhood_id
+            JOIN hoa_vendors v ON v.id=$1 AND v.active=TRUE
+            WHERE n.active=TRUE AND n.id<>100 AND e.status='published' AND e.organizer_type='board'
+            AND e.ends_at>=NOW() AND (n.id=v.neighborhood_id OR EXISTS
+            (SELECT 1 FROM hoa_community_vendors cv WHERE cv.vendor_id=v.id AND cv.neighborhood_id=n.id AND cv.active=TRUE))
+            ORDER BY n.name,e.starts_at,e.id LIMIT 100`,[id]);
+        res.set('Cache-Control','no-store');
+        return res.json({success:true,events:rows.map(e=>({...e,id:Number(e.id)}))});
+    } catch(err) {
+        console.error('Vendor public events:',err.code);
+        return res.status(500).json({success:false,error:'Unable to load community events.'});
     }
 });
 
