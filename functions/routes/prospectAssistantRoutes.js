@@ -17,8 +17,14 @@ const id=v=>typeof v==='string'&&/^[1-9][0-9]{0,17}$/.test(v);
 const valid=(req,res,next)=>id(req.params.id)?next():res.status(400).json({error:'Invalid id'});
 const email=v=>typeof v==='string'&&v.length<=254&&/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(v)?v.trim().toLowerCase():null;
 const eventJoin=" FROM sales_prospect_webhook_events e JOIN sales_prospect_verified_recipients v ON v.email=CASE WHEN e.event_type='incoming_email' THEN e.sender_email ELSE e.recipient_email END AND v.is_active=true WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') ";
-const eventFields="e.provider,e.event_type,e.subject,e.message_id,COALESCE(v.prospect_id,e.prospect_id) AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key";
+const eventFields="e.provider,e.event_type,e.subject,e.message_id,v.prospect_id AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key";
 const order=" ORDER BY COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time','') DESC,e.event_key DESC ";
+router.get('/assistant/snapshot',auth(),wrap(async(req,res)=>{
+  const prospects=await pool.query('SELECT * FROM sales_prospects ORDER BY next_followup_at NULLS LAST,id LIMIT 500');
+  const events=await pool.query('SELECT '+eventFields+eventJoin+order+' LIMIT 500');
+  const recipients=await pool.query('SELECT email,recipient_name,prospect_id,last_sent_at,total_emails_sent FROM sales_prospect_verified_recipients WHERE is_active=true ORDER BY email LIMIT 500');
+  res.json({generated_at:new Date().toISOString(),prospects:prospects.rows,events:events.rows,verified_recipients:recipients.rows,possibly_truncated:[prospects,events,recipients].some(r=>r.rowCount===500)});
+}));
 router.get('/activity',auth(),wrap(async(req,res)=>{
   const limit=Number(req.query.limit||100);
   if(!Number.isInteger(limit)||limit<1||limit>500)return res.status(400).json({error:'Invalid limit'});
@@ -39,7 +45,7 @@ router.get('/recommendations',auth(),wrap(async(req,res)=>{
 router.get('/integrations/status',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query("SELECT e.provider,e.event_type,count(*)::int AS events FROM sales_prospect_webhook_events e WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') GROUP BY e.provider,e.event_type ORDER BY e.provider,e.event_type");
   const registry=await pool.query('SELECT count(*)::int AS active FROM sales_prospect_verified_recipients WHERE is_active=true');
-  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true',note:'Configuration and stored counts do not prove current provider connectivity.'});
+  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:false,note:'Configuration and stored counts do not prove current provider connectivity.'});
 }));
 router.get('/drafts',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query('SELECT * FROM sales_prospect_drafts ORDER BY created_at DESC LIMIT 100');
