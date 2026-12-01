@@ -45,7 +45,7 @@ router.get('/recommendations',auth(),wrap(async(req,res)=>{
 router.get('/integrations/status',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query("SELECT e.provider,e.event_type,count(*)::int AS events FROM sales_prospect_webhook_events e WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') GROUP BY e.provider,e.event_type ORDER BY e.provider,e.event_type");
   const registry=await pool.query('SELECT count(*)::int AS active FROM sales_prospect_verified_recipients WHERE is_active=true');
-  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:false,note:'Configuration and stored counts do not prove current provider connectivity.'});
+  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true'&&!!process.env.PROSPECT_SEND_SECRET,zoho_smtp_configured:!!smtpConfig('zoho'),zeptomail_smtp_configured:!!smtpConfig('zeptomail'),note:'Configuration and stored counts do not prove current provider connectivity.'});
 }));
 router.get('/drafts',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query('SELECT * FROM sales_prospect_drafts ORDER BY created_at DESC LIMIT 100');
@@ -77,6 +77,73 @@ router.patch('/drafts/:id',auth(true),valid,wrap(async(req,res)=>{
   if(!r.rowCount)return res.status(409).json({error:'Draft changed; reload'});
   res.json(r.rows[0]);
 }));
-// Sending intentionally unavailable until a separate authenticated approval and provider smoke test.
-router.post('/drafts/:id/send',auth(true),valid,(req,res)=>res.status(503).json({error:'Sending not enabled in this release'}));
+// Separate send credential is required in addition to the existing admin credential.
+// A caller must explicitly approve the exact recipient, subject, body and provider.
+function sendAuth(req,res,next){
+  const secret=process.env.PROSPECT_SEND_SECRET;
+  if(!secret||!equal(req.get('X-Prospect-Send-Secret')||'',secret))return res.status(401).json({error:'Send authorization required'});
+  if(process.env.PROSPECT_SEND_ENABLED!=='true')return res.status(503).json({error:'Sending disabled'});
+  next();
+}
+function smtpConfig(provider){
+  const prefix=provider==='zeptomail'?'ZEPTOMAIL':'PROSPECT_ZOHO';
+  const env=process.env;
+  const host=env[prefix+'_SMTP_HOST'],user=env[prefix+'_SMTP_USER'],pass=env[prefix+'_SMTP_PASSWORD'];
+  const from=email(env[prefix+'_FROM_EMAIL']);
+  const port=Number(env[prefix+'_SMTP_PORT']||587);
+  if(!host||!user||!pass||!from||![465,587].includes(port))return null;
+  return {from,options:{host,port,secure:port===465,requireTLS:port===587,auth:{user,pass},tls:{minVersion:'TLSv1.2',rejectUnauthorized:true},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:20000}};
+}
+router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
+  const {recipient,subject,text,provider='zoho',transactional=false,confirm_send}=req.body||{};
+  if(confirm_send!==true||!['zoho','zeptomail'].includes(provider)||!email(recipient)||typeof subject!=='string'||typeof text!=='string')return res.status(400).json({error:'Explicit confirmation of exact message required'});
+  if(provider==='zeptomail'&&(transactional!==true||process.env.PROSPECT_ZEPTO_TRANSACTIONAL_ENABLED!=='true'))return res.status(400).json({error:'ZeptoMail is restricted to eligible transactional correspondence'});
+  const config=smtpConfig(provider);
+  if(!config)return res.status(503).json({error:'SMTP configuration incomplete'});
+  const nodemailer=require('nodemailer');
+  const transport=nodemailer.createTransport(config.options);
+  const client=await pool.connect();
+  let d;
+  try{
+    await client.query('BEGIN');
+    const current=await client.query('SELECT * FROM sales_prospect_drafts WHERE id=$1 FOR UPDATE',[req.params.id]);
+    d=current.rows[0];
+    if(!d||d.status!=='approved'||d.recipient!==recipient||d.subject!==subject||d.body_text!==text){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Approved draft does not match or was already processed'});
+    }
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[d.recipient]);
+    const eligible=await client.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.prospect_id=p.id AND v.is_active=true WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[d.prospect_id,d.recipient]);
+    const duplicate=await client.query("SELECT id FROM sales_prospect_drafts WHERE id<>$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND status IN ('sending','sent','uncertain') LIMIT 1",[d.id,d.recipient,d.subject,d.body_text]);
+    if(!eligible.rowCount||duplicate.rowCount||await fingerprint(client,d.recipient)!==d.correspondence_hash){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Recipient unavailable, duplicate message, or correspondence changed'});
+    }
+    // Brittany specifically requested all partnership correspondence through her.
+    if(String(d.prospect_id)==='3'&&d.recipient!=='blockhart@properhoamanage.com'){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Use preferred partnership contact'});
+    }
+    await client.query("UPDATE sales_prospect_drafts SET status='sending',updated_at=now() WHERE id=$1",[d.id]);
+    await client.query('COMMIT');
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
+  finally{client.release();}
+  // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
+  const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
+  try{
+    const info=await transport.sendMail({from:config.from,to:d.recipient,subject:d.subject,text:d.body_text,messageId,disableFileAccess:true,disableUrlAccess:true});
+    if(!Array.isArray(info.accepted)||!info.accepted.some(x=>String(x).toLowerCase()===d.recipient))throw Error('Recipient acceptance uncertain');
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      await db.query("UPDATE sales_prospect_drafts SET status='sent',sent_at=now(),updated_at=now(),smtp_message_id=$2 WHERE id=$1 AND status='sending'",[d.id,info.messageId||messageId]);
+      const payload={text:d.body_text,occurred_at:new Date().toISOString(),direction:'outgoing',smtp_provider:provider,draft_id:d.id};
+      await db.query("INSERT INTO sales_prospect_webhook_events(provider,event_key,payload,prospect_id,event_type,recipient_email,sender_email,subject,message_id) VALUES('prospect-smtp',$1,$2::jsonb,$3,'outgoing_email',$4,$5,$6,$7) ON CONFLICT(provider,event_key) DO NOTHING",['draft:'+d.id,JSON.stringify(payload),d.prospect_id,d.recipient,config.from,d.subject,info.messageId||messageId]);
+      if(provider==='zeptomail')await db.query("UPDATE sales_prospect_verified_recipients SET last_sent_at=now(),total_emails_sent=total_emails_sent+1,last_message_id=$2,updated_at=now() WHERE email=$1",[d.recipient,info.messageId||messageId]);
+      await db.query('COMMIT');
+    }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+    res.json({draft_id:d.id,status:'sent',smtp_accepted:true,provider,message_id:info.messageId||messageId});
+  }catch(e){
+    console.error('Prospect send uncertain',e.code||e.name);
+    await pool.query("UPDATE sales_prospect_drafts SET status='uncertain',updated_at=now() WHERE id=$1 AND status='sending'",[d.id]).catch(()=>{});
+    res.status(502).json({draft_id:d.id,error:'Send outcome uncertain; inspect provider before any retry'});
+  }finally{transport.close();}
+}));
 module.exports=router;
