@@ -1,0 +1,76 @@
+'use strict';
+const express=require('express');
+const crypto=require('crypto');
+const pool=require('../db/db');
+const router=express.Router();
+const equal=(a,b)=>crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(),crypto.createHash('sha256').update(b).digest());
+function auth(write=false){return (req,res,next)=>{
+  res.set('Cache-Control','no-store');
+  if(process.env.PROSPECT_PIPELINE_ENABLED!=='true')return res.status(503).json({error:'Pipeline disabled'});
+  const admin=process.env.PROSPECT_API_SECRET;
+  const read=process.env.PROSPECT_READ_SECRET;
+  if((admin&&equal(req.get('X-Prospect-Secret')||'',admin))||(!write&&read&&equal(req.get('X-Prospect-Read-Secret')||'',read)))return next();
+  return res.status(401).json({error:'Unauthorized'});
+};}
+const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){console.error('Prospect assistant',e.code||e.name);res.status(['42P01','42703'].includes(e.code)?503:500).json({error:'Prospect assistant operation failed'});}};
+const id=v=>typeof v==='string'&&/^[1-9][0-9]{0,17}$/.test(v);
+const valid=(req,res,next)=>id(req.params.id)?next():res.status(400).json({error:'Invalid id'});
+const email=v=>typeof v==='string'&&v.length<=254&&/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(v)?v.trim().toLowerCase():null;
+const eventJoin=" FROM sales_prospect_webhook_events e JOIN sales_prospect_verified_recipients v ON v.email=CASE WHEN e.event_type='incoming_email' THEN e.sender_email ELSE e.recipient_email END AND v.is_active=true WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') ";
+const eventFields="e.provider,e.event_type,e.subject,e.message_id,COALESCE(v.prospect_id,e.prospect_id) AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key";
+const order=" ORDER BY COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time','') DESC,e.event_key DESC ";
+router.get('/activity',auth(),wrap(async(req,res)=>{
+  const limit=Number(req.query.limit||100);
+  if(!Number.isInteger(limit)||limit<1||limit>500)return res.status(400).json({error:'Invalid limit'});
+  const {rows}=await pool.query('SELECT '+eventFields+eventJoin+order+' LIMIT $1',[limit]);
+  res.json({events:rows,limit,possibly_truncated:rows.length===limit});
+}));
+router.get('/:id/correspondence',auth(),valid,wrap(async(req,res)=>{
+  const p=await pool.query('SELECT * FROM sales_prospects WHERE id=$1',[req.params.id]);
+  if(!p.rowCount)return res.status(404).json({error:'Prospect not found'});
+  const events=await pool.query('SELECT '+eventFields+eventJoin+' AND (v.prospect_id=$1 OR (v.prospect_id IS NULL AND lower(v.email)=lower($2))) '+order+' LIMIT 500',[req.params.id,p.rows[0].email]);
+  const notes=await pool.query('SELECT * FROM sales_prospect_interactions WHERE prospect_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT 100',[req.params.id]);
+  res.json({prospect:p.rows[0],events:events.rows,interactions:notes.rows,possibly_truncated:events.rowCount===500});
+}));
+router.get('/recommendations',auth(),wrap(async(req,res)=>{
+  const {rows}=await pool.query("SELECT * FROM sales_prospects WHERE status NOT IN ('won','lost','closed') ORDER BY CASE WHEN next_followup_at<=now() THEN 0 ELSE 1 END, CASE WHEN priority='high' THEN 0 ELSE 1 END,next_followup_at NULLS LAST,id LIMIT 100");
+  res.json({candidates:rows,method:'Due dates and priority only; review correspondence before drafting.'});
+}));
+router.get('/integrations/status',auth(),wrap(async(req,res)=>{
+  const {rows}=await pool.query("SELECT e.provider,e.event_type,count(*)::int AS events FROM sales_prospect_webhook_events e WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') GROUP BY e.provider,e.event_type ORDER BY e.provider,e.event_type");
+  const registry=await pool.query('SELECT count(*)::int AS active FROM sales_prospect_verified_recipients WHERE is_active=true');
+  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true',note:'Configuration and stored counts do not prove current provider connectivity.'});
+}));
+router.get('/drafts',auth(),wrap(async(req,res)=>{
+  const {rows}=await pool.query('SELECT * FROM sales_prospect_drafts ORDER BY created_at DESC LIMIT 100');
+  res.json(rows);
+}));
+async function fingerprint(client,recipient){
+  const r=await client.query("SELECT md5(COALESCE(string_agg(provider||':'||event_key,',' ORDER BY provider,event_key),'')) AS hash FROM sales_prospect_webhook_events WHERE event_type IN ('incoming_email','outgoing_email') AND (sender_email=$1 OR recipient_email=$1)",[recipient]);
+  return r.rows[0].hash;
+}
+router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
+  const {subject,text,recipient,reason}=req.body||{};
+  const to=email(recipient);
+  if(!to||typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n]/.test(subject)||typeof text!=='string'||!text.trim()||text.length>30000||typeof reason!=='string'||reason.length>3000)return res.status(400).json({error:'Invalid draft'});
+  const r=await pool.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.is_active=true AND (v.prospect_id=p.id OR (v.prospect_id IS NULL AND lower(p.email)=v.email)) WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[req.params.id,to]);
+  if(!r.rowCount)return res.status(409).json({error:'Recipient not verified for active prospect'});
+  const hash=await fingerprint(pool,to);
+  const out=await pool.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash]);
+  res.status(201).json(out.rows[0]);
+}));
+router.patch('/drafts/:id',auth(true),valid,wrap(async(req,res)=>{
+  const {action,subject,text}=req.body||{};
+  if(!['approve','reject','edit'].includes(action))return res.status(400).json({error:'Invalid action'});
+  const current=await pool.query("SELECT * FROM sales_prospect_drafts WHERE id=$1 AND status IN ('pending','approved')",[req.params.id]);
+  if(!current.rowCount)return res.status(409).json({error:'Draft not editable'});
+  const d=current.rows[0];
+  if(action==='edit'&&(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n]/.test(subject)||typeof text!=='string'||!text.trim()||text.length>30000))return res.status(400).json({error:'Invalid edit'});
+  if(action==='approve'&&await fingerprint(pool,d.recipient)!==d.correspondence_hash)return res.status(409).json({error:'New correspondence; review and create a fresh draft'});
+  const r=await pool.query("UPDATE sales_prospect_drafts SET status=$2,subject=$3,body_text=$4,updated_at=now() WHERE id=$1 AND status=$5 AND updated_at=$6 RETURNING *",[d.id,action==='approve'?'approved':action==='reject'?'rejected':'pending',action==='edit'?subject:d.subject,action==='edit'?text:d.body_text,d.status,d.updated_at]);
+  if(!r.rowCount)return res.status(409).json({error:'Draft changed; reload'});
+  res.json(r.rows[0]);
+}));
+// Sending intentionally unavailable until a separate authenticated approval and provider smoke test.
+router.post('/drafts/:id/send',auth(true),valid,(req,res)=>res.status(503).json({error:'Sending not enabled in this release'}));
+module.exports=router;
