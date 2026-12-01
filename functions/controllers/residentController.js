@@ -1328,11 +1328,17 @@ exports.signupResident = async (req, res) => {
                 .catch(err => console.warn("House image Codemagic dispatch failed:", err.message)));
         }
 
+        // Only a freshly verified, isolated review signup may receive this token.
+        const reviewEventToken = isReviewSignup &&
+            Number(resident.neighborhood_id) === Number(process.env.GOOGLE_REVIEW_NEIGHBORHOOD_ID) &&
+            resident.board_of_directors !== true
+            ? await communityEvents.issueEventToken(cleanPhone, resident.id) : null;
         return res.status(200).json({
             success: true,
             resident_id: resident.id,
             resident,
-            message
+            message,
+            ...(reviewEventToken ? {event_access_token: reviewEventToken} : {})
         });
     } catch (err) {
         console.error(
