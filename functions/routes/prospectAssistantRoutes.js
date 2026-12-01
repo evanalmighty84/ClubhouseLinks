@@ -65,18 +65,35 @@ router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
   if(!r.rowCount)return res.status(409).json({error:'Recipient not verified for active prospect'});
   const hash=await fingerprint(pool,to);
   if(typeof req.body.correspondence_hash!=='string'||req.body.correspondence_hash!==hash)return res.status(409).json({error:'Review current correspondence before creating draft'});
-  const out=await pool.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash]);
-  res.status(201).json(out.rows[0]);
+  // Serialize creation per recipient, and reuse an identical draft even after a retry.
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[to]);
+    if(await fingerprint(client,to)!==hash){
+      await client.query('ROLLBACK');
+      return res.status(409).json({error:'Correspondence changed; review again'});
+    }
+    const existing=await client.query("SELECT * FROM sales_prospect_drafts WHERE prospect_id=$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND correspondence_hash=$5 AND status IN ('pending','approved','sending','sent','uncertain') ORDER BY id LIMIT 1",[req.params.id,to,subject.trim(),text,hash]);
+    if(existing.rowCount){
+      await client.query('COMMIT');
+      return res.status(200).json(existing.rows[0]);
+    }
+    const out=await client.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash]);
+    await client.query('COMMIT');
+    res.status(201).json(out.rows[0]);
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
+  finally{client.release();}
 }));
 router.patch('/drafts/:id',auth(true),valid,wrap(async(req,res)=>{
   const {action,subject,text}=req.body||{};
   if(!['approve','reject','edit'].includes(action))return res.status(400).json({error:'Invalid action'});
-  const current=await pool.query("SELECT * FROM sales_prospect_drafts WHERE id=$1 AND status IN ('pending','approved')",[req.params.id]);
+  const current=await pool.query("SELECT *,updated_at::text AS revision_timestamp FROM sales_prospect_drafts WHERE id=$1 AND status IN ('pending','approved')",[req.params.id]);
   if(!current.rowCount)return res.status(409).json({error:'Draft not editable'});
   const d=current.rows[0];
   if(action==='edit'&&(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n]/.test(subject)||typeof text!=='string'||!text.trim()||text.length>30000))return res.status(400).json({error:'Invalid edit'});
   if(action==='approve'&&await fingerprint(pool,d.recipient)!==d.correspondence_hash)return res.status(409).json({error:'New correspondence; review and create a fresh draft'});
-  const r=await pool.query("UPDATE sales_prospect_drafts SET status=$2,subject=$3,body_text=$4,updated_at=now() WHERE id=$1 AND status=$5 AND updated_at=$6 RETURNING *",[d.id,action==='approve'?'approved':action==='reject'?'rejected':'pending',action==='edit'?subject:d.subject,action==='edit'?text:d.body_text,d.status,d.updated_at]);
+  const r=await pool.query("UPDATE sales_prospect_drafts SET status=$2,subject=$3,body_text=$4,updated_at=now() WHERE id=$1 AND status=$5 AND updated_at=$6 RETURNING *",[d.id,action==='approve'?'approved':action==='reject'?'rejected':'pending',action==='edit'?subject:d.subject,action==='edit'?text:d.body_text,d.status,d.revision_timestamp]);
   if(!r.rowCount)return res.status(409).json({error:'Draft changed; reload'});
   res.json(r.rows[0]);
 }));
