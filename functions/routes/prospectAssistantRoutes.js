@@ -36,7 +36,9 @@ router.get('/:id/correspondence',auth(),valid,wrap(async(req,res)=>{
   if(!p.rowCount)return res.status(404).json({error:'Prospect not found'});
   const events=await pool.query('SELECT '+eventFields+eventJoin+' AND (v.prospect_id=$1 OR (v.prospect_id IS NULL AND lower(v.email)=lower($2))) '+order+' LIMIT 500',[req.params.id,p.rows[0].email]);
   const notes=await pool.query('SELECT * FROM sales_prospect_interactions WHERE prospect_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT 100',[req.params.id]);
-  res.json({prospect:p.rows[0],events:events.rows,interactions:notes.rows,possibly_truncated:events.rowCount===500});
+  const recipients=await pool.query('SELECT email FROM sales_prospect_verified_recipients WHERE prospect_id=$1 AND is_active=true',[req.params.id]);
+  const fingerprints=Object.fromEntries(await Promise.all(recipients.rows.map(async r=>[r.email,await fingerprint(pool,r.email)])));
+  res.json({prospect:p.rows[0],events:events.rows,interactions:notes.rows,correspondence_hashes:fingerprints,possibly_truncated:events.rowCount===500});
 }));
 router.get('/recommendations',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query("SELECT * FROM sales_prospects WHERE status NOT IN ('won','lost','closed') ORDER BY CASE WHEN next_followup_at<=now() THEN 0 ELSE 1 END, CASE WHEN priority='high' THEN 0 ELSE 1 END,next_followup_at NULLS LAST,id LIMIT 100");
@@ -62,6 +64,7 @@ router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
   const r=await pool.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.is_active=true AND (v.prospect_id=p.id OR (v.prospect_id IS NULL AND lower(p.email)=v.email)) WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[req.params.id,to]);
   if(!r.rowCount)return res.status(409).json({error:'Recipient not verified for active prospect'});
   const hash=await fingerprint(pool,to);
+  if(typeof req.body.correspondence_hash!=='string'||req.body.correspondence_hash!==hash)return res.status(409).json({error:'Review current correspondence before creating draft'});
   const out=await pool.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash]);
   res.status(201).json(out.rows[0]);
 }));
