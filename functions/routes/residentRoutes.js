@@ -9,6 +9,32 @@ const { getCottonwoodCreekPublicContent, getResidentAnnouncements } =
 // Public published-only feed for the Cottonwood Creek GitHub Pages site.
 router.get('/community-sites/cottonwood-creek', getCottonwoodCreekPublicContent);
 
+// Guest preview: only explicitly curated official sample events in the demo neighborhood.
+router.get('/demo-events', async (req, res) => {
+    try {
+        const pool = require('../db/db');
+        const { rows } = await pool.query(
+            `SELECT e.id, e.title, e.description, e.address, e.starts_at, e.ends_at,
+                     e.image_url, e.status, e.organizer_type, e.minimum_attendees,
+                     e.maximum_attendees, FALSE AS rsvp_enabled,
+                     'hoa_event' AS event_source
+              FROM hoa_events e
+              JOIN hoa_neighborhoods n ON n.id=e.neighborhood_id
+              WHERE n.id=100 AND n.name='Clubhouse Links Demo' AND n.active=TRUE
+                AND e.status='published' AND e.organizer_type='board'
+                AND e.created_by_resident_id IS NULL
+                AND e.title IN ('Neighborhood Movie Night','Neighborhood Game Night',
+                                'Food Truck Friday','Spring Ice Cream Social')
+                AND e.ends_at >= NOW()
+              ORDER BY e.starts_at, e.id LIMIT 12`);
+        res.set('Cache-Control', 'public, max-age=60');
+        return res.json({success:true, events:rows});
+    } catch (err) {
+        console.error('Demo event feed:', err.message);
+        return res.status(500).json({success:false,error:'Unable to load sample events.'});
+    }
+});
+
 // Published HOA announcements for iOS and Android resident home screens.
 router.get('/announcements/:residentId', getResidentAnnouncements);
 
