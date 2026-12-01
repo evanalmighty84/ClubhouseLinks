@@ -181,6 +181,7 @@ router.post('/webhooks/zoho-mail', wrap(async(req,res)=>{
   const result=await pool.query('INSERT INTO sales_prospect_webhook_events (provider,event_key,payload,prospect_id,event_type,sender_email,subject,message_id) VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8) ON CONFLICT (provider,event_key) DO NOTHING',['zoho-mail',key,JSON.stringify(payload),verified.get(email).prospect_id,'incoming_email',email,payload.subject,message_id]);
   return res.status(200).json({received:true,inserted:result.rowCount});
 }));
+router.use('/prospects', require('./prospectAssistantRoutes'));
 router.use('/prospects', admin);
 router.post('/prospects/emails/register-recipient',body,wrap(async(req,res)=>{
   const email=normalizeEmail(req.body.email);
