@@ -57,6 +57,37 @@ async function fingerprint(client,recipient){
   const r=await client.query("SELECT md5(COALESCE(string_agg(provider||':'||event_key,',' ORDER BY provider,event_key),'')) AS hash FROM sales_prospect_webhook_events WHERE event_type IN ('incoming_email','outgoing_email') AND (sender_email=$1 OR recipient_email=$1)",[recipient]);
   return r.rows[0].hash;
 }
+// Registration requires explicit authorization and never sends mail.
+router.post('/register',auth(true),wrap(async(req,res)=>{
+  const b=req.body||{},to=email(b.email);
+  const field=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.length<=max;
+  if(b.confirm_register!==true||!to||!field(b.company_name,250)||!field(b.contact_name,250)||!['software_client','service_partner','strategic_partner','event_partner','unclassified'].includes(b.prospect_type)||!['low','medium','high'].includes(b.priority)||!['manual_prospect','manual_existing_customer'].includes(b.verified_source)||!field(b.verification_notes,2000)||['phone','notes','next_action'].some(k=>b[k]!=null&&typeof b[k]!=='string')||String(b.phone||'').length>100||String(b.notes||'').length>5000||String(b.next_action||'').length>2000)return res.status(400).json({error:'Invalid registration or missing explicit verification'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[to]);
+    let p=await client.query('SELECT id,status FROM sales_prospects WHERE lower(email)=$1 ORDER BY id FOR UPDATE',[to]);
+    const v=await client.query('SELECT prospect_id,is_active,verified_source FROM sales_prospect_verified_recipients WHERE lower(email)=$1 FOR UPDATE',[to]);
+    if(p.rowCount>1||v.rowCount>1||(v.rowCount&&(!v.rows[0].is_active||!p.rowCount||String(v.rows[0].prospect_id)!==String(p.rows[0].id)))||(p.rowCount&&['won','lost','closed'].includes(p.rows[0].status))){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Existing recipient conflict, inactive recipient or closed prospect; manual review required'});
+    }
+    const created=!p.rowCount;
+    if(created)p=await client.query("INSERT INTO sales_prospects(company_name,contact_name,email,phone,priority,status,prospect_type,notes,next_action) VALUES($1,$2,$3,$4,$5,'initial_contact',$6,$7,$8) RETURNING id,status",[b.company_name.trim(),b.contact_name.trim(),to,b.phone||null,b.priority,b.prospect_type,[b.notes,b.verification_notes].filter(Boolean).join('\n'),b.next_action||null]);
+    const prospectId=p.rows[0].id;
+    if(!v.rowCount)await client.query('INSERT INTO sales_prospect_verified_recipients(email,recipient_name,prospect_id,verified_source,is_active,total_emails_sent,notes) VALUES($1,$2,$3,$4,true,0,$5)',[to,b.contact_name.trim(),prospectId,b.verified_source,b.verification_notes]);
+    const hash=await fingerprint(client,to);
+    await client.query('COMMIT');
+    res.status(created?201:200).json({prospect_id:String(prospectId),email:to,is_active:true,created,verified_source:v.rowCount?v.rows[0].verified_source:b.verified_source,correspondence_hash:hash,mailbox_freshness:'not independently verified',sent:false});
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}));
+router.get('/recipient',auth(),wrap(async(req,res)=>{
+  const to=email(req.query.email);
+  if(!to)return res.status(400).json({error:'Invalid email'});
+  const r=await pool.query('SELECT prospect_id,email,is_active,verified_source FROM sales_prospect_verified_recipients WHERE lower(email)=$1',[to]);
+  if(r.rowCount!==1)return res.status(r.rowCount?409:404).json({error:'Recipient missing or ambiguous'});
+  const v=r.rows[0];
+  res.json({...v,prospect_id:v.prospect_id==null?null:String(v.prospect_id),correspondence_hash:await fingerprint(pool,to),mailbox_freshness:'not independently verified'});
+}));
 router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
   const {subject,text,recipient,reason}=req.body||{};
   const to=email(recipient);
