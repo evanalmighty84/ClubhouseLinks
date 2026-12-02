@@ -162,7 +162,7 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
   const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
   try{
-    const info=await transport.sendMail({from:config.from,to:d.recipient,subject:d.subject,text:d.body_text,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{}),messageId,disableFileAccess:true,disableUrlAccess:true});
+    const info=await transport.sendMail({from:provider==='zeptomail'?{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from}:config.from,to:d.recipient,subject:d.subject,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{text:d.body_text}),messageId,disableFileAccess:true,disableUrlAccess:true});
     if(!Array.isArray(info.accepted)||!info.accepted.some(x=>String(x).toLowerCase()===d.recipient))throw Error('Recipient acceptance uncertain');
     const db=await pool.connect();
     try{
