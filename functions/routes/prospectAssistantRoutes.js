@@ -105,6 +105,20 @@ function sendAuth(req,res,next){
   if(process.env.PROSPECT_SEND_ENABLED!=='true')return res.status(503).json({error:'Sending disabled'});
   next();
 }
+function prospectHtml(body){
+  const escapeHtml=value=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const linkify=line=>line.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,i)=>{
+    if(i%2===0)return escapeHtml(part);
+    const url=part.replace(/[.,;!?]+$/,'');
+    const suffix=part.slice(url.length);
+    try{
+      const parsed=new URL(url);
+      if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password)return escapeHtml(part);
+      return '<a href="'+escapeHtml(url)+'">'+escapeHtml(url)+'</a>'+escapeHtml(suffix);
+    }catch{return escapeHtml(part);}
+  }).join('');
+  return '<!doctype html><html><body><div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#263047;">'+body.replace(/\r\n?/g,'\n').split('\n').map(linkify).join('<br>')+'</div></body></html>';
+}
 function smtpConfig(provider){
   const prefix=provider==='zeptomail'?'ZEPTOMAIL':'PROSPECT_ZOHO';
   const env=process.env;
@@ -148,7 +162,7 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
   const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
   try{
-    const info=await transport.sendMail({from:config.from,to:d.recipient,subject:d.subject,text:d.body_text,messageId,disableFileAccess:true,disableUrlAccess:true});
+    const info=await transport.sendMail({from:config.from,to:d.recipient,subject:d.subject,text:d.body_text,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{}),messageId,disableFileAccess:true,disableUrlAccess:true});
     if(!Array.isArray(info.accepted)||!info.accepted.some(x=>String(x).toLowerCase()===d.recipient))throw Error('Recipient acceptance uncertain');
     const db=await pool.connect();
     try{
