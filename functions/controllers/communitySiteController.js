@@ -1,15 +1,14 @@
 'use strict';
 
-// Public read-only content for the Cottonwood Creek Community Association
-// GitHub Pages site. Never expose resident records, private announcements,
+// Public read-only content for approved community GitHub Pages sites. Never expose resident records, private announcements,
 // unpublished event drafts, device tokens, or vendor contact information.
 const pool = require('../db/db');
 
-// Cottonwood Creek Community Association uses hoa_neighborhoods.id = 68.
-// Match both the verified ID and canonical neighborhood name to prevent
-// accidentally exposing another neighborhood's public records.
-const COTTONWOOD_NEIGHBORHOOD_ID = 68;
-const COTTONWOOD_DB_NAME = 'cottonwood creek';
+// Explicit public-site allowlist; never resolve arbitrary neighborhoods.
+const PUBLIC_COMMUNITIES = new Map([
+    ['cottonwood-creek', { id: 68, names: ['cottonwood creek'] }],
+    ['crowley-park', { id: 67, names: ['crowley park', 'crowley park community association', 'crowley park hoa'] }]
+]);
 
 async function announcementFeed(neighborhoodId) {
     // Database deployments may use a different announcement table name.
@@ -54,17 +53,19 @@ async function announcementFeed(neighborhoodId) {
     return [];
 }
 
-exports.getCottonwoodCreekPublicContent = async (req, res) => {
+exports.getCommunityPublicContent = async (req, res) => {
+    const mapping = PUBLIC_COMMUNITIES.get(req.params.slug);
+    if (!mapping) return res.status(404).json({ error: 'Community site not found' });
     try {
         const community = await pool.query(
             `SELECT id, name, city, state
              FROM hoa_neighborhoods
-             WHERE id = $1 AND LOWER(BTRIM(name)) = $2
+             WHERE id = $1 AND LOWER(BTRIM(name)) = ANY($2::text[])
              LIMIT 1`,
-            [COTTONWOOD_NEIGHBORHOOD_ID, COTTONWOOD_DB_NAME]);
+            [mapping.id, mapping.names]);
         if (community.rows.length !== 1) {
             return res.status(404).json({
-                error: 'Cottonwood Creek neighborhood mapping needs verification'
+                error: 'Community neighborhood mapping needs verification'
             });
         }
         const n = community.rows[0];
@@ -103,9 +104,15 @@ exports.getCottonwoodCreekPublicContent = async (req, res) => {
             vendors: vendors.rows
         });
     } catch (err) {
-        console.error('Cottonwood public content query failed:', err?.code || err?.message);
+        console.error('Community public content query failed:', err?.code || err?.message);
         return res.status(500).json({ error: 'Community feed temporarily unavailable' });
     }
+};
+
+// Preserve the existing handler for compatibility during deployment.
+exports.getCottonwoodCreekPublicContent = (req, res) => {
+    req.params.slug = 'cottonwood-creek';
+    return exports.getCommunityPublicContent(req, res);
 };
 
 exports.getResidentAnnouncements = async (req, res) => {
