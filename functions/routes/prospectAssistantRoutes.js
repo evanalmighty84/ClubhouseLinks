@@ -16,6 +16,27 @@ const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){console.error('P
 const id=v=>typeof v==='string'&&/^[1-9][0-9]{0,17}$/.test(v);
 const valid=(req,res,next)=>id(req.params.id)?next():res.status(400).json({error:'Invalid id'});
 const email=v=>typeof v==='string'&&v.length<=254&&/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(v)?v.trim().toLowerCase():null;
+// Only an exact, explicitly approved PDF may be attached; no paths or URLs reach SMTP.
+const MAX_PDF_BYTES=8*1024*1024;
+function manifest(value){
+  if(value===undefined)return [];
+  if(!Array.isArray(value)||value.length>1)throw Error('Invalid attachment manifest');
+  return value.map(a=>{
+    if(!a||typeof a!=='object'||Object.keys(a).sort().join(',')!=='bytes,filename,sha256'||typeof a.filename!=='string'||! /^[A-Za-z0-9][A-Za-z0-9_. -]{0,119}\.pdf$/i.test(a.filename)||!Number.isInteger(a.bytes)||a.bytes<5||a.bytes>MAX_PDF_BYTES||typeof a.sha256!=='string'||! /^[a-f0-9]{64}$/.test(a.sha256))throw Error('Invalid PDF metadata');
+    return {filename:a.filename,bytes:a.bytes,sha256:a.sha256};
+  });
+}
+const sameManifest=(a,b)=>JSON.stringify(manifest(a))===JSON.stringify(manifest(b));
+function pdfAttachments(approved,payload){
+  if(!Array.isArray(payload)||payload.length!==approved.length)throw Error('Missing or unexpected PDF');
+  return approved.map((a,i)=>{
+    const p=payload[i];
+    if(!p||typeof p.content_base64!=='string'||p.content_base64.length!==4*Math.ceil(a.bytes/3)||!sameManifest([p.metadata],[a]))throw Error('PDF metadata mismatch');
+    const bytes=Buffer.from(p.content_base64,'base64');
+    if(bytes.length!==a.bytes||bytes.toString('base64')!==p.content_base64||bytes.subarray(0,5).toString()!=='%PDF-'||crypto.createHash('sha256').update(bytes).digest('hex')!==a.sha256)throw Error('PDF content mismatch');
+    return {filename:a.filename,content:bytes,contentType:'application/pdf',contentDisposition:'attachment'};
+  });
+}
 const eventJoin=" FROM sales_prospect_webhook_events e JOIN sales_prospect_verified_recipients v ON v.email=CASE WHEN e.event_type='incoming_email' THEN e.sender_email ELSE e.recipient_email END AND v.is_active=true WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') ";
 const eventFields="e.provider,e.event_type,e.subject,e.message_id,v.prospect_id AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key";
 const order=" ORDER BY COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time','') DESC,e.event_key DESC ";
@@ -47,7 +68,7 @@ router.get('/recommendations',auth(),wrap(async(req,res)=>{
 router.get('/integrations/status',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query("SELECT e.provider,e.event_type,count(*)::int AS events FROM sales_prospect_webhook_events e WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') GROUP BY e.provider,e.event_type ORDER BY e.provider,e.event_type");
   const registry=await pool.query('SELECT count(*)::int AS active FROM sales_prospect_verified_recipients WHERE is_active=true');
-  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true'&&!!process.env.PROSPECT_SEND_SECRET,zoho_smtp_configured:!!smtpConfig('zoho'),zeptomail_smtp_configured:!!smtpConfig('zeptomail'),note:'Configuration and stored counts do not prove current provider connectivity.'});
+  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true'&&!!process.env.PROSPECT_SEND_SECRET,zoho_smtp_configured:!!smtpConfig('zoho'),zeptomail_smtp_configured:!!smtpConfig('zeptomail'),attachment_protocol:1,max_pdf_bytes:MAX_PDF_BYTES,note:'Configuration and stored counts do not prove current provider connectivity.'});
 }));
 router.get('/drafts',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query('SELECT * FROM sales_prospect_drafts ORDER BY created_at DESC LIMIT 100');
@@ -90,6 +111,7 @@ router.get('/recipient',auth(),wrap(async(req,res)=>{
 }));
 router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
   const {subject,text,recipient,reason}=req.body||{};
+  let attachments;try{attachments=manifest(req.body?.attachment_manifest);}catch{return res.status(400).json({error:'Invalid attachment manifest'});}
   const to=email(recipient);
   if(!to||typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n]/.test(subject)||typeof text!=='string'||!text.trim()||text.length>30000||typeof reason!=='string'||reason.length>3000)return res.status(400).json({error:'Invalid draft'});
   const r=await pool.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.is_active=true AND (v.prospect_id=p.id OR (v.prospect_id IS NULL AND lower(p.email)=v.email)) WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[req.params.id,to]);
@@ -105,12 +127,12 @@ router.post('/:id/drafts',auth(true),valid,wrap(async(req,res)=>{
       await client.query('ROLLBACK');
       return res.status(409).json({error:'Correspondence changed; review again'});
     }
-    const existing=await client.query("SELECT * FROM sales_prospect_drafts WHERE prospect_id=$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND correspondence_hash=$5 AND status IN ('pending','approved','sending','sent','uncertain') ORDER BY id LIMIT 1",[req.params.id,to,subject.trim(),text,hash]);
+    const existing=await client.query("SELECT * FROM sales_prospect_drafts WHERE prospect_id=$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND correspondence_hash=$5 AND attachment_manifest=$6::jsonb AND status IN ('pending','approved','sending','sent','uncertain') ORDER BY id LIMIT 1",[req.params.id,to,subject.trim(),text,hash,JSON.stringify(attachments)]);
     if(existing.rowCount){
       await client.query('COMMIT');
       return res.status(200).json(existing.rows[0]);
     }
-    const out=await client.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash]);
+    const out=await client.query("INSERT INTO sales_prospect_drafts(prospect_id,recipient,subject,body_text,reason,correspondence_hash,attachment_manifest) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING *",[req.params.id,to,subject.trim(),text,reason,hash,JSON.stringify(attachments)]);
     await client.query('COMMIT');
     res.status(201).json(out.rows[0]);
   }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
@@ -122,6 +144,12 @@ router.patch('/drafts/:id',auth(true),valid,wrap(async(req,res)=>{
   const current=await pool.query("SELECT *,updated_at::text AS revision_timestamp FROM sales_prospect_drafts WHERE id=$1 AND status IN ('pending','approved')",[req.params.id]);
   if(!current.rowCount)return res.status(409).json({error:'Draft not editable'});
   const d=current.rows[0];
+  if(action==='approve'){
+    try{
+      if(!sameManifest(d.attachment_manifest,req.body?.attachment_manifest))throw Error('Mismatch');
+      if(d.attachment_manifest.length&&(req.body.subject!==d.subject||req.body.text!==d.body_text||req.body.recipient!==d.recipient))throw Error('Message mismatch');
+    }catch{return res.status(409).json({error:'Approval must match exact message and attachment manifest'});}
+  }
   if(action==='edit'&&(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n]/.test(subject)||typeof text!=='string'||!text.trim()||text.length>30000))return res.status(400).json({error:'Invalid edit'});
   if(action==='approve'&&await fingerprint(pool,d.recipient)!==d.correspondence_hash)return res.status(409).json({error:'New correspondence; review and create a fresh draft'});
   const r=await pool.query("UPDATE sales_prospect_drafts SET status=$2,subject=$3,body_text=$4,updated_at=now() WHERE id=$1 AND status=$5 AND updated_at=$6 RETURNING *",[d.id,action==='approve'?'approved':action==='reject'?'rejected':'pending',action==='edit'?subject:d.subject,action==='edit'?text:d.body_text,d.status,d.revision_timestamp]);
@@ -168,13 +196,19 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   const nodemailer=require('nodemailer');
   const transport=nodemailer.createTransport(config.options);
   const client=await pool.connect();
-  let d;
+  let d,attachments;
   try{
     await client.query('BEGIN');
     const current=await client.query('SELECT * FROM sales_prospect_drafts WHERE id=$1 FOR UPDATE',[req.params.id]);
     d=current.rows[0];
     if(!d||d.status!=='approved'||d.recipient!==recipient||d.subject!==subject||d.body_text!==text){
       await client.query('ROLLBACK');return res.status(409).json({error:'Approved draft does not match or was already processed'});
+    }
+    try{
+      if(!sameManifest(d.attachment_manifest,req.body?.attachment_manifest))throw Error('Manifest mismatch');
+      attachments=pdfAttachments(manifest(d.attachment_manifest),req.body?.attachments===undefined?[]:req.body.attachments);
+    }catch{
+      await client.query('ROLLBACK');return res.status(409).json({error:'Approved PDF missing or does not match'});
     }
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[d.recipient]);
     const eligible=await client.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.prospect_id=p.id AND v.is_active=true WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[d.prospect_id,d.recipient]);
@@ -193,18 +227,18 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
   const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
   try{
-    const info=await transport.sendMail({from:provider==='zeptomail'?{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from}:config.from,to:d.recipient,subject:d.subject,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{text:d.body_text}),messageId,disableFileAccess:true,disableUrlAccess:true});
+    const info=await transport.sendMail({from:provider==='zeptomail'?{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from}:config.from,to:d.recipient,subject:d.subject,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{text:d.body_text}),messageId,attachments,disableFileAccess:true,disableUrlAccess:true});
     if(!Array.isArray(info.accepted)||!info.accepted.some(x=>String(x).toLowerCase()===d.recipient))throw Error('Recipient acceptance uncertain');
     const db=await pool.connect();
     try{
       await db.query('BEGIN');
       await db.query("UPDATE sales_prospect_drafts SET status='sent',sent_at=now(),updated_at=now(),smtp_message_id=$2 WHERE id=$1 AND status='sending'",[d.id,info.messageId||messageId]);
-      const payload={text:d.body_text,occurred_at:new Date().toISOString(),direction:'outgoing',smtp_provider:provider,draft_id:d.id};
+      const payload={text:d.body_text,occurred_at:new Date().toISOString(),direction:'outgoing',smtp_provider:provider,draft_id:d.id,attachment_manifest:d.attachment_manifest};
       await db.query("INSERT INTO sales_prospect_webhook_events(provider,event_key,payload,prospect_id,event_type,recipient_email,sender_email,subject,message_id) VALUES('prospect-smtp',$1,$2::jsonb,$3,'outgoing_email',$4,$5,$6,$7) ON CONFLICT(provider,event_key) DO NOTHING",['draft:'+d.id,JSON.stringify(payload),d.prospect_id,d.recipient,config.from,d.subject,info.messageId||messageId]);
       if(provider==='zeptomail')await db.query("UPDATE sales_prospect_verified_recipients SET last_sent_at=now(),total_emails_sent=total_emails_sent+1,last_message_id=$2,updated_at=now() WHERE email=$1",[d.recipient,info.messageId||messageId]);
       await db.query('COMMIT');
     }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
-    res.json({draft_id:d.id,status:'sent',smtp_accepted:true,provider,message_id:info.messageId||messageId});
+    res.json({draft_id:d.id,status:'sent',smtp_accepted:true,provider,message_id:info.messageId||messageId,attachment_manifest:d.attachment_manifest});
   }catch(e){
     console.error('Prospect send uncertain',e.code||e.name);
     await pool.query("UPDATE sales_prospect_drafts SET status='uncertain',updated_at=now() WHERE id=$1 AND status='sending'",[d.id]).catch(()=>{});
