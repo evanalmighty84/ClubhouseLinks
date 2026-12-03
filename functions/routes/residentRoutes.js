@@ -3,11 +3,11 @@ const express = require("express");
 
 const router = express.Router();
 const eventAttendance = require("../controllers/communityEventAttendance");
-const { getCottonwoodCreekPublicContent, getResidentAnnouncements } =
+const { getCommunityPublicContent, getResidentAnnouncements } =
     require('../controllers/communitySiteController');
 
-// Public published-only feed for the Cottonwood Creek GitHub Pages site.
-router.get('/community-sites/cottonwood-creek', getCottonwoodCreekPublicContent);
+// Public published-only feed for explicitly approved community sites.
+router.get('/community-sites/:slug', getCommunityPublicContent);
 
 // Guest preview: only explicitly curated official sample events in the demo neighborhood.
 router.get('/demo-events', async (req, res) => {
