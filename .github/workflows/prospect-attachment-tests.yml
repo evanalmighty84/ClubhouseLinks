@@ -1,0 +1,22 @@
+name: Prospect attachment tests
+on:
+  push:
+    branches: [feature/prospect-pdf-attachments]
+  pull_request:
+    paths:
+      - 'functions/routes/prospectAssistantRoutes.js'
+      - 'tools/prospect-railway-bridge/**'
+      - '.github/workflows/prospect-attachment-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --check functions/routes/prospectAssistantRoutes.js
+      - run: node --check tools/prospect-railway-bridge/bridge.mjs
+      - run: node --test tools/prospect-railway-bridge/bridge.test.mjs
