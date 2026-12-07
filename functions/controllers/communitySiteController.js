@@ -4,11 +4,7 @@
 // unpublished event drafts, device tokens, or vendor contact information.
 const pool = require('../db/db');
 
-// Explicit public-site allowlist; never resolve arbitrary neighborhoods.
-const PUBLIC_COMMUNITIES = new Map([
-    ['cottonwood-creek', { id: 68, names: ['cottonwood creek'] }],
-    ['crowley-park', { id: 67, names: ['crowley park', 'crowley park community association', 'crowley park hoa'] }]
-]);
+// Public sites are explicitly enabled per neighborhood in PostgreSQL.
 
 async function announcementFeed(neighborhoodId) {
     // Database deployments may use a different announcement table name.
@@ -54,19 +50,20 @@ async function announcementFeed(neighborhoodId) {
 }
 
 exports.getCommunityPublicContent = async (req, res) => {
-    const mapping = PUBLIC_COMMUNITIES.get(req.params.slug);
-    if (!mapping) return res.status(404).json({ error: 'Community site not found' });
+    const slug = req.params.slug;
+    if (typeof slug !== 'string' || slug.length > 150 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+        return res.status(404).json({ error: 'Community site not found' });
+    }
     try {
         const community = await pool.query(
             `SELECT id, name, city, state
              FROM hoa_neighborhoods
-             WHERE id = $1 AND LOWER(BTRIM(name)) = ANY($2::text[])
-             LIMIT 1`,
-            [mapping.id, mapping.names]);
+             WHERE public_site_slug = $1
+               AND public_site_enabled = TRUE
+               AND active = TRUE
+             LIMIT 2`, [slug]);
         if (community.rows.length !== 1) {
-            return res.status(404).json({
-                error: 'Community neighborhood mapping needs verification'
-            });
+            return res.status(404).json({ error: 'Community site not found' });
         }
         const n = community.rows[0];
         const [announcements, events, vendors] = await Promise.all([
