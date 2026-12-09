@@ -2,21 +2,23 @@
 const pool=require('../db/db');
 const boardEvents=require('./hoaBoardMemberController');
 const attendance=require('./communityEventAttendance');
+const {announcementFeed}=require('./communitySiteController');
 const fail=(res,e)=>{console.error('Desktop board operation:',e.code||e.name);return res.status(500).json({error:'Unable to complete board operation'});};
 function privateResponse(res){res.set('Cache-Control','private, no-store');}
 async function dashboard(req,res){
   privateResponse(res);
   try{
     const id=req.boardNeighborhoodId;
-    const [vendors,events,contacts]=await Promise.all([
+    const [vendors,events,contacts,announcements]=await Promise.all([
       pool.query(`SELECT v.id,v.company_name,v.category,v.website,v.description FROM hoa_vendors v
         WHERE v.active=TRUE AND (v.neighborhood_id=$1 OR EXISTS(SELECT 1 FROM hoa_community_vendors cv WHERE cv.vendor_id=v.id AND cv.neighborhood_id=$1 AND cv.active=TRUE))
         ORDER BY v.company_name`,[id]),
       pool.query(`SELECT id,title,description,address,starts_at,ends_at,status,image_url FROM hoa_events WHERE neighborhood_id=$1 ORDER BY starts_at DESC,id DESC LIMIT 100`,[id]),
       pool.query(`SELECT id,first_name,last_name,phone,NULLIF(TRIM(to_jsonb(r)->>'email'),'') AS email FROM hoa_residents r
-        WHERE neighborhood_id=$1 AND approval_status='approved' ORDER BY last_name,first_name,id LIMIT 500`,[id])
+        WHERE neighborhood_id=$1 AND approval_status='approved' ORDER BY last_name,first_name,id LIMIT 500`,[id]),
+      announcementFeed(id)
     ]);
-    return res.json({success:true,vendors:vendors.rows,events:await attendance.attachAttendance(events.rows,id),contacts:contacts.rows});
+    return res.json({success:true,vendors:vendors.rows,events:await attendance.attachAttendance(events.rows,id),contacts:contacts.rows,announcements});
   }catch(e){return fail(res,e);}
 }
 async function attendees(req,res){
