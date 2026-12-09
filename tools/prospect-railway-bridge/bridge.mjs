@@ -5,6 +5,18 @@ const REPO = 'evanalmighty84/ClubhouseLinks-Private-Reports';
 const MAX_PDF_BYTES=8*1024*1024;
 const id = x => typeof x === 'string' && /^[1-9]\d{0,17}$/.test(x);
 const mail = x => typeof x === 'string' && x.length <= 254 && /^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(x) && x === x.toLowerCase();
+function ccList(job){
+  const value=job.cc===undefined?[]:job.cc;
+  if(!Array.isArray(value)||value.length>5)throw Error('Invalid CC list');
+  const seen=new Set([job.recipient]);
+  return value.map(c=>{
+    if(!c||typeof c!=='object'||Object.keys(c).sort().join(',')!=='correspondence_hash,email,prospect_id'||!mail(c.email)||seen.has(c.email)||!id(c.prospect_id)||! /^[a-f0-9]{32}$/.test(c.correspondence_hash||''))throw Error('Invalid CC recipient');
+    seen.add(c.email);return {email:c.email,prospect_id:c.prospect_id,correspondence_hash:c.correspondence_hash};
+  }).sort((a,b)=>a.email.localeCompare(b.email));
+}
+function draftFingerprint(job,cc){
+  return cc.length?createHash('sha256').update(JSON.stringify(['prospect-cc-v1',job.recipient,job.correspondence_hash,cc])).digest('hex').slice(0,32):job.correspondence_hash;
+}
 function pdfMeta(a) {
   if (!a || typeof a.filename!=='string'||! /^[A-Za-z0-9][A-Za-z0-9_. -]{0,119}\.pdf$/i.test(a.filename)||!Number.isInteger(a.bytes)||a.bytes<5||a.bytes>MAX_PDF_BYTES||typeof a.sha256!=='string'||! /^[a-f0-9]{64}$/.test(a.sha256)) throw Error('Invalid PDF metadata');
   return {filename:a.filename,bytes:a.bytes,sha256:a.sha256};
@@ -27,6 +39,7 @@ export function validate(job, now = Date.now()) {
   if (!['send','send_with_attachment'].includes(job.action) || job.confirm_send !== true || !id(job.prospect_id) || !mail(job.recipient) || !['zoho','zeptomail'].includes(job.provider)) throw Error('Invalid or unapproved send job');
   if (typeof job.subject !== 'string' || !job.subject.trim() || job.subject !== job.subject.trim() || job.subject.length > 250 || /[\r\n]/.test(job.subject) || typeof job.text !== 'string' || !job.text.trim() || job.text.length > 30000 || typeof job.reason !== 'string' || job.reason.length > 3000) throw Error('Invalid message');
   if (!/^[a-f0-9]{32}$/.test(job.correspondence_hash || '')) throw Error('Reviewed correspondence fingerprint required');
+  ccList(job);
   if (job.provider === 'zeptomail' && job.transactional !== true) throw Error('ZeptoMail requires eligible transactional correspondence');
   if (job.action==='send_with_attachment') {
     if (job.confirm_attachment!==true||!job.attachment||! /^[a-f0-9]{40}$/.test(job.attachment.blob_sha||'')) throw Error('Explicit PDF approval and immutable Git blob required');
@@ -80,6 +93,14 @@ export async function run(job, env = process.env, fetcher = fetch) {
     return {action:job.action,request_id:job.request_id,prospect_id:result.prospect_id,published:true,sent:false};
   }
   if (env.BRIDGE_SEND_ENABLED !== 'true' || !env.PROSPECT_SEND_SECRET || status.sending_enabled !== true || status[job.provider+'_smtp_configured'] !== true) throw Error('Sending disabled or SMTP not configured');
+  const cc=ccList(job), withCC=cc.length>0;
+  if(withCC&&status.cc_protocol!==1)throw Error('Heroku CC protocol not available');
+  for(const copy of cc){
+    const registered=await api('/recipient?email='+encodeURIComponent(copy.email));
+    if(registered.email!==copy.email||String(registered.prospect_id)!==copy.prospect_id||registered.is_active!==true||registered.correspondence_hash!==copy.correspondence_hash)throw Error('CC recipient verification changed');
+    const reviewed=await api('/'+copy.prospect_id+'/correspondence');
+    if(reviewed.possibly_truncated||reviewed.correspondence_hashes?.[copy.email]!==copy.correspondence_hash)throw Error('CC correspondence changed or incomplete');
+  }
   const withPDF=job.action==='send_with_attachment';
   const metadata=withPDF?[pdfMeta(job.attachment)]:[];
   let attachments=[];
@@ -98,16 +119,16 @@ export async function run(job, env = process.env, fetcher = fetch) {
   const c = await api('/'+job.prospect_id+'/correspondence');
   if (c.possibly_truncated || c.correspondence_hashes?.[job.recipient] !== job.correspondence_hash) throw Error('Correspondence changed or incomplete; refresh and review');
   validate(job);
-  const d = await api('/'+job.prospect_id+'/drafts','POST',{recipient:job.recipient,subject:job.subject,text:job.text,reason:job.reason,correspondence_hash:job.correspondence_hash,...(withPDF?{attachment_manifest:metadata}:{})});
-  if (!id(String(d.id)) || d.recipient!==job.recipient || d.subject!==job.subject || d.body_text!==job.text || String(d.prospect_id)!==job.prospect_id || !manifestMatches(d.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('Unexpected draft response');
+  const d = await api('/'+job.prospect_id+'/drafts','POST',{recipient:job.recipient,subject:job.subject,text:job.text,reason:job.reason,correspondence_hash:job.correspondence_hash,...(withCC?{cc}:{}),...(withPDF?{attachment_manifest:metadata}:{})});
+  if (!id(String(d.id)) || d.recipient!==job.recipient || d.subject!==job.subject || d.body_text!==job.text || String(d.prospect_id)!==job.prospect_id || (withCC&&d.correspondence_hash!==draftFingerprint(job,cc)) || !manifestMatches(d.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('Unexpected draft response');
   if (!['pending','approved'].includes(d.status)) throw Error('Draft already processed or unavailable');
   validate(job);
-  const approved = await api('/drafts/'+d.id,'PATCH',{action:'approve',...(withPDF?{attachment_manifest:metadata,recipient:job.recipient,subject:job.subject,text:job.text}:{})});
-  if (approved.status!=='approved' || String(approved.id)!==String(d.id)||approved.recipient!==job.recipient || approved.subject!==job.subject || approved.body_text!==job.text || !manifestMatches(approved.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('Approval mismatch');
+  const approved = await api('/drafts/'+d.id,'PATCH',{action:'approve',...(withCC?{cc}:{}),...(withPDF||withCC?{attachment_manifest:metadata,recipient:job.recipient,subject:job.subject,text:job.text}:{})});
+  if (approved.status!=='approved' || String(approved.id)!==String(d.id)||approved.recipient!==job.recipient || approved.subject!==job.subject || approved.body_text!==job.text || (withCC&&approved.correspondence_hash!==draftFingerprint(job,cc)) || !manifestMatches(approved.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('Approval mismatch');
   validate(job);
-  const sent = await api('/drafts/'+d.id+'/send','POST',{recipient:job.recipient,subject:job.subject,text:job.text,provider:job.provider,transactional:job.transactional===true,confirm_send:true,...(withPDF?{attachment_manifest:metadata,attachments}:{})},true);
-  if (sent.status!=='sent' || sent.smtp_accepted!==true || String(sent.draft_id)!==String(d.id)||!manifestMatches(sent.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('SMTP acceptance not verified; inspect Heroku before retrying');
-  return {action:job.action,draft_id:String(d.id),prospect_id:job.prospect_id,provider:job.provider,status:'smtp_accepted',message_id:sent.message_id,...(withPDF?{attachment_manifest:metadata}:{})};
+  const sent = await api('/drafts/'+d.id+'/send','POST',{recipient:job.recipient,subject:job.subject,text:job.text,provider:job.provider,transactional:job.transactional===true,confirm_send:true,...(withCC?{cc}:{}),...(withPDF?{attachment_manifest:metadata,attachments}:{})},true);
+  if (sent.status!=='sent' || sent.smtp_accepted!==true || String(sent.draft_id)!==String(d.id)||(withCC&&(!Array.isArray(sent.accepted_recipients)||JSON.stringify([...sent.accepted_recipients].sort())!==JSON.stringify([job.recipient,...cc.map(c=>c.email)].sort())))||!manifestMatches(sent.attachment_manifest??(withPDF?null:[]),metadata)) throw Error('SMTP acceptance not verified; inspect Heroku before retrying');
+  return {action:job.action,draft_id:String(d.id),prospect_id:job.prospect_id,provider:job.provider,status:'smtp_accepted',message_id:sent.message_id,...(withCC?{accepted_recipients:sent.accepted_recipients}:{}),...(withPDF?{attachment_manifest:metadata}:{})};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { const job=JSON.parse(process.env.BRIDGE_JOB_JSON || '{"action":"status"}'); console.log(JSON.stringify(await run(job))); }
