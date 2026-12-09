@@ -381,7 +381,7 @@ async function discoverSession(req, res) {
                AND EXISTS (SELECT 1 FROM hoa_invite_codes i
                    WHERE i.neighborhood_id=n.id AND UPPER(i.code)=$2
                      AND i.active=TRUE AND i.code_type='resident'
-                     AND COALESCE(i.grants_board_access,FALSE)=FALSE)
+                     AND i.grants_board_access=TRUE)
              LIMIT 2`, [last,code]);
         if (rows.length !== 1 || !phoneE164(rows[0].phone))
             return err(res, 403, 'Board verification unavailable; contact your administrator');
