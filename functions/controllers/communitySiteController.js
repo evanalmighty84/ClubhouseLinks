@@ -49,6 +49,8 @@ async function announcementFeed(neighborhoodId) {
     return [];
 }
 
+exports.announcementFeed = announcementFeed;
+
 exports.getCommunityPublicContent = async (req, res) => {
     const slug = req.params.slug;
     if (typeof slug !== 'string' || slug.length > 150 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
