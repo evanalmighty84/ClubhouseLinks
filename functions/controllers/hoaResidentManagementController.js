@@ -363,4 +363,36 @@ async function importDirectory(req, res) {
                      skipped:results.filter(x=>x.status==='skipped').length, results});
 }
 
-module.exports = {beginSession, verifySession, requireBoardSession, listResidents, updateResident, createResident, extractDirectory, importDirectory};
+
+// Password-free desktop board discovery. Only the registered board phone receives an OTP.
+async function discoverSession(req, res) {
+    const last = String(req.body?.last_name || '').trim();
+    const code = String(req.body?.community_code || '').trim().toUpperCase();
+    if (!last || last.length > 80 || !code || code.length > 100)
+        return err(res, 400, 'Enter your last name and community code');
+    if (!secret() || !service()) return err(res, 503, 'Board roster security is not configured');
+    try {
+        const {rows} = await pool.query(
+            `SELECT r.id, r.phone FROM hoa_residents r
+             JOIN hoa_neighborhoods n ON n.id=r.neighborhood_id
+             WHERE LOWER(TRIM(r.last_name))=LOWER($1)
+               AND r.board_of_directors=TRUE AND r.approval_status='approved'
+               AND n.active=TRUE AND n.public_site_slug='marina-vista-estates'
+               AND EXISTS (SELECT 1 FROM hoa_invite_codes i
+                   WHERE i.neighborhood_id=n.id AND UPPER(i.code)=$2
+                     AND i.active=TRUE AND i.code_type='resident'
+                     AND COALESCE(i.grants_board_access,FALSE)=FALSE)
+             LIMIT 2`, [last,code]);
+        if (rows.length !== 1 || !phoneE164(rows[0].phone))
+            return err(res, 403, 'Board verification unavailable; contact your administrator');
+        await otpClient().verify.v2.services(service()).verifications.create({
+            to: phoneE164(rows[0].phone), channel:'sms'
+        });
+        return res.json({success:true, board_id:rows[0].id});
+    } catch(e) {
+        console.error('Desktop board verification failed:', e?.code || e?.name);
+        return err(res, 502, 'Unable to start verification');
+    }
+}
+
+module.exports = {discoverSession, beginSession, verifySession, requireBoardSession, listResidents, updateResident, createResident, extractDirectory, importDirectory};
