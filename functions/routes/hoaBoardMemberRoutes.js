@@ -81,6 +81,7 @@ const otpThrottle = rateLimit({
     standardHeaders: 'draft-8', legacyHeaders: false,
     message: {error: 'Too many verification requests. Try later.'}
 });
+router.post('/marina-vista/session/start', otpThrottle, roster.discoverSession);
 router.post('/:boardId/resident-roster/session/start', otpThrottle, roster.beginSession);
 router.post('/:boardId/resident-roster/session/verify', otpThrottle, roster.verifySession);
 router.get('/:boardId/resident-roster', roster.requireBoardSession, roster.listResidents);
