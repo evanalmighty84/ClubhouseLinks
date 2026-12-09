@@ -73,6 +73,30 @@ function explicitEventRecipient(detail) {
 }
 router.post('/webhooks/zeptomail',secret('ZEPTOMAIL_WEBHOOK_SECRET','X-Webhook-Secret'),body,wrap(async(req,res)=>{
   const candidates=[];
+  // Temporary sanitized diagnostic: restrict to the owner's internal CC test messages.
+  for (const msg of array(req.body.event_message)) {
+    const info=msg?.email_info;
+    if (!/^Clubhouse Links — CC (Tracking Test|Open and Click Tracking Test [0-9]+)$/.test(info?.subject||'')) continue;
+    const addresses=[...array(info.to),...array(info.cc),...array(info.bcc)].map(x=>normalizeEmail(x?.email_address?.address));
+    const recipients=[...new Set(addresses.filter(Boolean))];
+    for(const data of array(msg.event_data)){
+      const details=array(data?.details);
+      console.info('ZEPTOMAIL_CC_DIAGNOSTIC',JSON.stringify({
+        event_type:typeof data?.object==='string'?data.object.slice(0,80):null,
+        smtp:info.is_smtp_trigger===true,
+        to_count:array(info.to).length,cc_count:array(info.cc).length,bcc_count:array(info.bcc).length,
+        detail_count:details.length,
+        details:details.slice(0,10).map(d=>{
+          const explicit=d&&typeof d==='object'?explicitEventRecipient(d):null;
+          return {keys:d&&typeof d==='object'?Object.keys(d).slice(0,40):[],
+            recipient_info_keys:d?.recipient_info&&typeof d.recipient_info==='object'?Object.keys(d.recipient_info).slice(0,20):[],
+            explicit_recipient:!!explicit,recipient_matches:!!explicit&&recipients.includes(explicit),
+            fallback_possible:recipients.length===1&&addresses.every(Boolean),
+            reference_present:!!(string(info.email_reference)||string(msg.request_id))};
+        })
+      }));
+    }
+  }
   for (const msg of array(req.body.event_message)) {
     const info=msg?.email_info;
     if (!info || typeof info !== 'object') continue;
