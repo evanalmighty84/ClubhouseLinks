@@ -91,4 +91,10 @@ router.post('/:boardId/resident-roster/import', roster.requireBoardSession, rost
 router.patch('/:boardId/resident-roster/:targetId',
     roster.requireBoardSession, roster.updateResident);
 
+
+const desktop = require('../controllers/hoaBoardDesktopController');
+router.get('/:boardId/desktop/dashboard', roster.requireBoardSession, desktop.dashboard);
+router.get('/:boardId/desktop/events/:eventId/attendees', roster.requireBoardSession, desktop.attendees);
+router.post('/:boardId/desktop/events', roster.requireBoardSession, desktop.create);
+
 module.exports = router;
