@@ -62,7 +62,7 @@ function pdfAttachments(approved,payload){
   });
 }
 const eventJoin=" FROM sales_prospect_webhook_events e JOIN sales_prospect_verified_recipients v ON v.email=CASE WHEN e.event_type='incoming_email' THEN e.sender_email ELSE e.recipient_email END AND v.is_active=true WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') ";
-const eventFields="e.provider,e.event_type,e.subject,e.message_id,v.prospect_id AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key";
+const eventFields="e.provider,e.event_type,e.subject,e.message_id,v.prospect_id AS prospect_id,v.email AS correspondent,e.payload->>'event_time' AS event_time,COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time') AS occurred_at,left(COALESCE(e.payload->>'text',e.payload->>'summary',e.payload->>'html'),20000) AS body,e.event_key,e.payload->>'shared_event_id' AS shared_event_id,e.payload->>'engagement_scope' AS engagement_scope";
 const order=" ORDER BY COALESCE(e.payload->>'occurred_at',e.payload->>'receivedTime',e.payload->>'event_time','') DESC,e.event_key DESC ";
 router.get('/assistant/snapshot',auth(),wrap(async(req,res)=>{
   const prospects=await pool.query('SELECT * FROM sales_prospects ORDER BY next_followup_at NULLS LAST,id LIMIT 500');
