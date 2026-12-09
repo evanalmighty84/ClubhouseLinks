@@ -59,11 +59,15 @@ async function verifySession(req, res) {
             to: phoneE164(board.phone), code: String(req.body.code)
         });
         if (verified.status !== 'approved') return err(res, 403, 'Incorrect or expired code');
+        const persistent = req.body?.stay_signed_in === true;
+        const expiresIn = persistent ? 7 * 24 * 60 * 60 : 1800;
+        const phoneBinding = require('crypto').createHmac('sha256', secret()).update(phoneE164(board.phone)).digest('hex');
         const token = jwt.sign({
-            scope: 'hoa:roster', neighborhood_id: board.neighborhood_id
+            scope: 'hoa:roster', neighborhood_id: board.neighborhood_id, phone_binding: phoneBinding
         }, secret(), {subject: String(board.id), algorithm: 'HS256',
-            expiresIn: '30m', issuer: 'clubhouse-links-board', audience: 'hoa-roster'});
-        return res.json({success: true, access_token: token, expires_in: 1800});
+            expiresIn, issuer: 'clubhouse-links-board', audience: 'hoa-roster'});
+        res.set('Cache-Control', 'private, no-store');
+        return res.json({success: true, access_token: token, expires_in: expiresIn});
     } catch (e) {
         console.error('Board OTP verification failed:', e?.code || e?.name);
         return err(res, 403, 'Unable to verify board member');
@@ -90,6 +94,12 @@ async function requireBoardSession(req, res, next) {
         const board = await boardRecord(req.params.boardId);
         if (!board || Number(board.neighborhood_id) !== Number(claims.neighborhood_id))
             return err(res, 403, 'Board membership has changed');
+        if (claims.phone_binding !== undefined) {
+            const phone = phoneE164(board.phone);
+            const binding = phone && require('crypto').createHmac('sha256', secret()).update(phone).digest('hex');
+            if (!binding || binding !== claims.phone_binding)
+                return err(res, 401, 'Registered phone changed. Verify again');
+        }
         req.boardNeighborhoodId = board.neighborhood_id;
         req.boardResidentId = Number(board.id);
         return next();
