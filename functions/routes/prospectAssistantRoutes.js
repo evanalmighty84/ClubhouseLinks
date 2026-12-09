@@ -92,7 +92,7 @@ router.get('/recommendations',auth(),wrap(async(req,res)=>{
 router.get('/integrations/status',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query("SELECT e.provider,e.event_type,count(*)::int AS events FROM sales_prospect_webhook_events e WHERE e.provider IN ('zeptomail','zoho-mail','zoho-imap','prospect-smtp') GROUP BY e.provider,e.event_type ORDER BY e.provider,e.event_type");
   const registry=await pool.query('SELECT count(*)::int AS active FROM sales_prospect_verified_recipients WHERE is_active=true');
-  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true'&&!!process.env.PROSPECT_SEND_SECRET,zoho_smtp_configured:!!smtpConfig('zoho'),zeptomail_smtp_configured:!!smtpConfig('zeptomail'),attachment_protocol:1,cc_protocol:1,max_pdf_bytes:MAX_PDF_BYTES,note:'Configuration and stored counts do not prove current provider connectivity.'});
+  res.json({event_counts:rows,verified_recipients:registry.rows[0].active,imap_configured:['PROSPECT_IMAP_HOST','PROSPECT_IMAP_USER','PROSPECT_IMAP_PASSWORD'].every(k=>!!process.env[k]),sending_enabled:process.env.PROSPECT_SEND_ENABLED==='true'&&!!process.env.PROSPECT_SEND_SECRET,zoho_smtp_configured:!!smtpConfig('zoho'),zeptomail_smtp_configured:!!smtpConfig('zeptomail'),attachment_protocol:1,cc_protocol:1,individual_cc_enabled:process.env.PROSPECT_INDIVIDUAL_CC_ENABLED==='true',max_pdf_bytes:MAX_PDF_BYTES,note:'Configuration and stored counts do not prove current provider connectivity.'});
 }));
 router.get('/drafts',auth(),wrap(async(req,res)=>{
   const {rows}=await pool.query('SELECT * FROM sales_prospect_drafts ORDER BY created_at DESC LIMIT 100');
@@ -252,6 +252,52 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
     await client.query('COMMIT');
   }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
   finally{client.release();}
+  // Opt-in ZeptoMail split envelopes. The existing atomic draft claim is
+  // deliberately never released for an automatic retry, even after a partial
+  // success. Each accepted copy is durably recorded before the next SMTP call.
+  if(provider==='zeptomail' && cc.length && process.env.PROSPECT_INDIVIDUAL_CC_ENABLED==='true'){
+    const recipients=[{email:d.recipient,prospect_id:d.prospect_id,role:'to'},...cc.map(c=>({...c,role:'cc'}))];
+    const acceptedCopies=[];
+    let activeCopy=null;
+    try{
+      for(let i=0;i<recipients.length;i++){
+        const c=recipients[i];
+        const copyId='<prospect-draft-'+d.id+'-copy-'+i+'@'+config.from.split('@')[1]+'>';
+        activeCopy=c.email;
+        const info=await transport.sendMail({
+          from:{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from},
+          to:d.recipient,cc:cc.map(x=>x.email),replyTo:config.from,
+          envelope:{from:config.from,to:[c.email]},messageId:copyId,
+          subject:d.subject,html:prospectHtml(d.body_text),text:d.body_text,
+          headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'},
+          attachments,disableFileAccess:true,disableUrlAccess:true
+        });
+        const accepted=Array.isArray(info.accepted)?info.accepted.map(x=>String(x).toLowerCase()):[];
+        if(accepted.length!==1||accepted[0]!==c.email||(info.rejected||[]).length)throw Error('Copy acceptance uncertain');
+        const smtpId=info.messageId||copyId;
+        const db=await pool.connect();
+        try{
+          await db.query('BEGIN');
+          const payload={text:d.body_text,occurred_at:new Date().toISOString(),direction:'outgoing',smtp_provider:provider,draft_id:d.id,attachment_manifest:d.attachment_manifest,cc:cc.map(x=>x.email),recipient_role:c.role,engagement_scope:'individual_copy',smtp_copy_id:copyId};
+          const key=c.role==='to'?'draft:'+d.id:'draft:'+d.id+':cc:'+crypto.createHash('sha256').update(c.email).digest('hex');
+          const recorded=await db.query("INSERT INTO sales_prospect_webhook_events(provider,event_key,payload,prospect_id,event_type,recipient_email,sender_email,subject,message_id) VALUES('prospect-smtp',$1,$2::jsonb,$3,'outgoing_email',$4,$5,$6,$7) ON CONFLICT(provider,event_key) DO NOTHING",[key,JSON.stringify(payload),c.prospect_id,c.email,config.from,d.subject,smtpId]);
+          if(recorded.rowCount!==1)throw Error('Copy already recorded; manual reconciliation required');
+          const updated=await db.query("UPDATE sales_prospect_verified_recipients SET last_sent_at=now(),total_emails_sent=total_emails_sent+1,last_message_id=$2,updated_at=now() WHERE email=$1 AND is_active=true",[c.email,smtpId]);
+          if(updated.rowCount!==1)throw Error('Recipient registry changed');
+          await db.query('COMMIT');
+        }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+        acceptedCopies.push({email:c.email,message_id:smtpId});
+        activeCopy=null;
+      }
+      const finished=await pool.query("UPDATE sales_prospect_drafts SET status='sent',sent_at=now(),updated_at=now(),smtp_message_id=$2 WHERE id=$1 AND status='sending'",[d.id,acceptedCopies[0].message_id]);
+      if(finished.rowCount!==1)throw Error('Draft finalization uncertain');
+      return res.json({draft_id:d.id,status:'sent',smtp_accepted:true,provider,message_id:acceptedCopies[0].message_id,attachment_manifest:d.attachment_manifest,accepted_recipients:acceptedCopies.map(c=>c.email),recipient_copies:acceptedCopies,cc_tracking:'individual_copy'});
+    }catch(e){
+      console.error('Prospect split send uncertain',e.code||e.name,'draft',d.id,'recorded copies',acceptedCopies.length);
+      await pool.query("UPDATE sales_prospect_drafts SET status='uncertain',updated_at=now() WHERE id=$1 AND status='sending'",[d.id]).catch(()=>{});
+      return res.status(502).json({draft_id:d.id,error:'Split send incomplete or uncertain; inspect provider and recorded copies before any retry. Do not resend the whole draft.',recorded_accepted_recipients:acceptedCopies.map(c=>c.email),uncertain_recipient:activeCopy});
+    }finally{transport.close();}
+  }
   // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
   const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
   try{
