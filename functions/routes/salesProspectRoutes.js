@@ -73,30 +73,6 @@ function explicitEventRecipient(detail) {
 }
 router.post('/webhooks/zeptomail',secret('ZEPTOMAIL_WEBHOOK_SECRET','X-Webhook-Secret'),body,wrap(async(req,res)=>{
   const candidates=[];
-  // Temporary sanitized diagnostic: restrict to the owner's internal CC test messages.
-  for (const msg of array(req.body.event_message)) {
-    const info=msg?.email_info;
-    if (!/^Clubhouse Links — CC (Tracking Test|Open and Click Tracking Test [0-9]+)$/.test(info?.subject||'')) continue;
-    const addresses=[...array(info.to),...array(info.cc),...array(info.bcc)].map(x=>normalizeEmail(x?.email_address?.address));
-    const recipients=[...new Set(addresses.filter(Boolean))];
-    for(const data of array(msg.event_data)){
-      const details=array(data?.details);
-      console.info('ZEPTOMAIL_CC_DIAGNOSTIC',JSON.stringify({
-        event_type:typeof data?.object==='string'?data.object.slice(0,80):null,
-        smtp:info.is_smtp_trigger===true,
-        to_count:array(info.to).length,cc_count:array(info.cc).length,bcc_count:array(info.bcc).length,
-        detail_count:details.length,
-        details:details.slice(0,10).map(d=>{
-          const explicit=d&&typeof d==='object'?explicitEventRecipient(d):null;
-          return {keys:d&&typeof d==='object'?Object.keys(d).slice(0,40):[],
-            recipient_info_keys:d?.recipient_info&&typeof d.recipient_info==='object'?Object.keys(d.recipient_info).slice(0,20):[],
-            explicit_recipient:!!explicit,recipient_matches:!!explicit&&recipients.includes(explicit),
-            fallback_possible:recipients.length===1&&addresses.every(Boolean),
-            reference_present:!!(string(info.email_reference)||string(msg.request_id))};
-        })
-      }));
-    }
-  }
   for (const msg of array(req.body.event_message)) {
     const info=msg?.email_info;
     if (!info || typeof info !== 'object') continue;
@@ -112,10 +88,23 @@ router.post('/webhooks/zeptomail',secret('ZEPTOMAIL_WEBHOOK_SECRET','X-Webhook-S
         const explicit=explicitEventRecipient(detail);
         // Do not guess which recipient opened or clicked a multi-address email.
         const email=explicit || (recipients.length===1 && allAddresses.every(Boolean) ? recipients[0] : null);
-        if (!email || !recipients.includes(email)) continue;
         const message_id=string(info.email_reference)||string(msg.request_id);
         if (!message_id) continue;
         const type=data.object;
+        // Unattributed engagement is message-level only, never an individual open.
+        if (!email && recipients.length>1 && allAddresses.every(Boolean) &&
+            ['email_open','email_click','email_link_click'].includes(type)) {
+          const event_time=eventTime(detail.time,null);
+          if(!event_time)continue;
+          const link=string(detail.link)||string(detail.url)||string(detail.clicked_url)||'';
+          const shared_id=crypto.createHash('sha256').update(JSON.stringify([message_id,type,event_time,link])).digest('hex');
+          for(const participant of recipients){
+            candidates.push({provider:'zeptomail',email:participant,type:type==='email_open'?'shared_email_open':'shared_email_click',sender,subject:string(info.subject),message_id,
+              payload:{event_name:[type],message_id,event_time,engagement_scope:'shared_message',shared_event_id:shared_id}});
+          }
+          continue;
+        }
+        if (!email || !recipients.includes(email)) continue;
         candidates.push({provider:'zeptomail',email,type,sender,subject:string(info.subject),message_id,
           payload:{event_name:[type],message_id,recipient_email:email,event_time:eventTime(detail.time,eventTime(info.processed_time,null)),
             reason:string(detail.reason),diagnostic_message:string(detail.diagnostic_message)}});
