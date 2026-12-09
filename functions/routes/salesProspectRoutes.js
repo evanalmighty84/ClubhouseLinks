@@ -63,9 +63,13 @@ async function storeVerifiedEvent(client, event) {
   return result.rowCount;
 }
 function explicitEventRecipient(detail) {
-  return normalizeEmail(detail.bounced_recipient || detail.delivered_recipient ||
-    detail.recipient_email || detail.recipient_address || detail.recipient ||
-    detail.email_address?.address || detail.email_address);
+  // ZeptoMail engagement events may identify the opener/clicker in recipient_info.address.
+  const addresses=[detail.bounced_recipient,detail.delivered_recipient,
+    detail.recipient_email,detail.recipient_address,detail.recipient,
+    detail.email_address?.address,detail.email_address,detail.recipient_info?.address]
+    .map(normalizeEmail).filter(Boolean);
+  const unique=[...new Set(addresses)];
+  return unique.length===1 ? unique[0] : null;
 }
 router.post('/webhooks/zeptomail',secret('ZEPTOMAIL_WEBHOOK_SECRET','X-Webhook-Secret'),body,wrap(async(req,res)=>{
   const candidates=[];
