@@ -200,7 +200,11 @@ function prospectHtml(body){
     try{
       const parsed=new URL(url);
       if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password)return escapeHtml(part);
-      return '<a href="'+escapeHtml(url)+'">'+escapeHtml(url)+'</a>'+escapeHtml(suffix);
+      // Use descriptive anchor text for the Clubhouse Links homepage so
+      // ZeptoMail can rewrite the link without changing its destination.
+      const label=parsed.origin==='https://clubhouselinks.com'&&parsed.pathname==='/'&&!parsed.search&&!parsed.hash
+        ? 'Visit Clubhouse Links' : url;
+      return '<a href="'+escapeHtml(url)+'">'+escapeHtml(label)+'</a>'+escapeHtml(suffix);
     }catch{return escapeHtml(part);}
   }).join('');
   return '<!doctype html><html><body><div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#263047;">'+body.replace(/\r\n?/g,'\n').split('\n').map(linkify).join('<br>')+'</div></body></html>';
