@@ -28,7 +28,7 @@ async function attendees(req,res){
     const id=req.boardNeighborhoodId;
     const event=await pool.query('SELECT id FROM hoa_events WHERE id=$1 AND neighborhood_id=$2',[req.params.eventId,id]);
     if(!event.rows.length)return res.status(404).json({error:'Event not found'});
-    const result=await pool.query(`SELECT r.first_name,r.last_name,s.guest_count,s.status FROM hoa_event_rsvps s
+    const result=await pool.query(`SELECT r.id AS resident_id,r.first_name,r.last_name,s.guest_count,s.status FROM hoa_event_rsvps s
       JOIN hoa_events e ON e.id=s.event_id JOIN hoa_residents r ON r.id=s.resident_id
       WHERE e.id=$1 AND e.neighborhood_id=$2 AND r.neighborhood_id=$2 AND s.status='going'
       ORDER BY r.last_name,r.first_name`,[req.params.eventId,id]);
