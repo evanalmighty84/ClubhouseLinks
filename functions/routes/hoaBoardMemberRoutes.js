@@ -102,4 +102,7 @@ router.get('/:boardId/desktop/communications', roster.requireBoardSession, commu
 router.post('/:boardId/desktop/communications', roster.requireBoardSession, communications.prepare);
 router.post('/:boardId/desktop/communications/:campaignId/confirm', roster.requireBoardSession, communications.confirmSent);
 
+router.get('/:boardId/desktop/onboarding', roster.requireBoardSession, desktop.getOnboarding);
+router.post('/:boardId/desktop/onboarding', roster.requireBoardSession, desktop.setOnboarding);
+
 module.exports = router;
