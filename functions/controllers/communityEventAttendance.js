@@ -179,10 +179,10 @@ async function attendees(req,res) {
         const event=await pool.query("SELECT id FROM hoa_events WHERE id=$1 AND neighborhood_id=$2 AND status='published'",[req.params.eventId,req.eventActor.neighborhood_id]);
         if(!event.rows.length)return problem(res,404,"Event not found.");
         // Named signups are management information, not a public resident directory.
-        if(req.eventActor.board_of_directors!==true) return problem(res,403,"Only authorized community board members may view named attendees.");
+        // Approved members may see confirmed attendees in their own community.
         const {rows}=await pool.query(`SELECT CONCAT_WS(' ',r.first_name,r.last_name) AS name, s.guest_count::integer AS guest_count
           FROM hoa_event_rsvps s JOIN hoa_residents r ON r.id=s.resident_id
-          WHERE s.event_id=$1 AND s.status='going' AND r.neighborhood_id=$2
+          WHERE s.event_id=$1 AND s.status='going' AND r.neighborhood_id=$2 AND r.approval_status='approved'
           ORDER BY r.first_name,r.last_name,r.id LIMIT 1000`,[req.params.eventId,req.eventActor.neighborhood_id]);
         res.set("Cache-Control","no-store");
         return res.json({success:true,attendees:rows});
@@ -238,4 +238,30 @@ async function manageEvent(req,res){
  return res.json({success:true,status:event?'cancelled':'published',notification});
 }
 
-module.exports={manageEvent,attendees,neighborSearch,issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
+
+async function issueDirectoryToken(phone) {
+ const secret=process.env.JWT_SECRET||"";
+ if(secret.length<32)return null;
+ const digits=String(phone).replace(/\D/g,"").slice(-10);
+ if(digits.length!==10)return null;
+ const {rows}=await pool.query("SELECT id,neighborhood_id FROM hoa_residents WHERE approval_status='approved' AND neighborhood_id IS NOT NULL AND RIGHT(REGEXP_REPLACE(COALESCE(phone,''),'[^0-9]','','g'),10)=$1 LIMIT 2",[digits]);
+ if(rows.length!==1)return null;
+ return jwt.sign({scope:"hoa:directory",neighborhood_id:rows[0].neighborhood_id},secret,{subject:String(rows[0].id),algorithm:"HS256",issuer,audience,expiresIn:"30d"});
+}
+async function requireDirectoryActor(req,res,next){
+ const match=/^Bearer (\S+)$/.exec(req.get("Authorization")||"");
+ if(!match)return problem(res,401,"Sign in to your resident account to view community information.");
+ const secret=process.env.JWT_SECRET||"";
+ if(secret.length<32)return problem(res,503,"Resident access is unavailable.");
+ let claims;
+ try{claims=jwt.verify(match[1],secret,{algorithms:["HS256"],issuer,audience});}catch(_){return problem(res,401,"Your resident session expired. Sign in again.");}
+ if(claims.scope==="hoa:events")return requireEventActor(req,res,next);
+ if(claims.scope!=="hoa:directory"||claims.sub!==String(req.params.residentId))return problem(res,403,"Resident account does not match.");
+ try{
+ const {rows}=await pool.query("SELECT id,neighborhood_id,board_of_directors FROM hoa_residents WHERE id=$1 AND neighborhood_id=$2 AND approval_status='approved'",[claims.sub,claims.neighborhood_id]);
+ if(!rows.length)return problem(res,403,"Approved community membership required.");
+ req.eventActor=rows[0];return next();
+ }catch(e){return problem(res,500,"Unable to verify resident access.");}
+}
+
+module.exports={issueDirectoryToken,requireDirectoryActor,manageEvent,attendees,neighborSearch,issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
