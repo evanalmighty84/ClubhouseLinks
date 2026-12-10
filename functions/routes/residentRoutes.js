@@ -258,18 +258,24 @@ router.get(
 
 router.post(
     "/:residentId/neighbor-contact-requests",
+    eventAttendance.requireDirectoryActor,
+    (req,res,next)=>req.supportAdmin ? res.status(403).json({success:false,error:'Contact requests require your own verified resident account.'}) : next(),
     createNeighborContactRequest
 );
 
 
 router.get(
     "/:residentId/neighbor-contact-requests",
+    eventAttendance.requireDirectoryActor,
+    (req,res,next)=>req.supportAdmin ? res.status(403).json({success:false,error:'Contact requests require your own verified resident account.'}) : next(),
     getNeighborContactRequests
 );
 
 
 router.patch(
     "/:residentId/neighbor-contact-requests/:requestId/respond",
+    eventAttendance.requireDirectoryActor,
+    (req,res,next)=>req.supportAdmin ? res.status(403).json({success:false,error:'Contact requests require your own verified resident account.'}) : next(),
     respondToNeighborContactRequest
 );
 
@@ -286,6 +292,22 @@ router.post("/:residentId/community-events/:eventId/rsvp", eventWriteLimit, even
 const directoryReadLimit = eventRateLimit({windowMs:60*1000,limit:90,standardHeaders:"draft-8",legacyHeaders:false});
 router.get("/:residentId/community-events/:eventId/attendees", directoryReadLimit, eventAttendance.requireDirectoryActor, eventAttendance.attendees);
 router.get("/:residentId/neighbors/search", directoryReadLimit, eventAttendance.requireDirectoryActor, eventAttendance.neighborSearch);
+router.get("/:residentId/neighbors/:targetId/reference-vendors", directoryReadLimit, eventAttendance.requireDirectoryActor, async(req,res)=>{
+    if(req.supportAdmin)return res.status(403).json({success:false,error:"Contact requests require your own verified resident account."});
+    const target=Number(req.params.targetId);
+    if(!Number.isSafeInteger(target)||target<=0||target===Number(req.eventActor.id))return res.status(400).json({success:false,error:"Invalid neighbor."});
+    try {
+        const pool=require("../db/db");
+        const {rows}=await pool.query(`SELECT DISTINCT v.id::integer AS id,v.company_name,v.category
+          FROM hoa_residents r CROSS JOIN hoa_vendors v
+          WHERE r.id=$1 AND r.neighborhood_id=$2 AND r.approval_status='approved' AND v.active=TRUE
+          AND (EXISTS(SELECT 1 FROM hoa_resident_contractors rc WHERE rc.resident_id=r.id AND rc.vendor_id=v.id)
+          OR EXISTS(SELECT 1 FROM hoa_invite_codes ic WHERE UPPER(BTRIM(ic.code))=UPPER(BTRIM(r.invite_code_used)) AND ic.vendor_id=v.id AND ic.active=TRUE))
+          ORDER BY v.company_name,v.id LIMIT 100`,[target,req.eventActor.neighborhood_id]);
+        res.set("Cache-Control","no-store");
+        return res.json({success:true,vendors:rows});
+    }catch(e){console.error("Neighbor reference vendors:",e.code);return res.status(500).json({success:false,error:"Unable to load reference vendors."});}
+});
 
 router.post("/:residentId/community-events/:eventId/manage", eventWriteLimit, eventAttendance.requireEventActor, eventAttendance.manageEvent);
 module.exports = router;
