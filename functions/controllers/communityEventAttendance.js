@@ -234,7 +234,7 @@ async function manageEvent(req,res){
   await client.query('COMMIT');committed=true;
  }catch(err){if(client&&!committed)await client.query('ROLLBACK').catch(()=>{});console.error('Event management:',err.code);return problem(res,500,'Unable to update event.');}finally{if(client)client.release();}
  let notification=null;
- if(event&&b.notify){try{notification=await require('../services/notificationService').notifyHoaEventPublished({eventId:event.id,neighborhoodId:actor.neighborhood_id,title:event.title,cancelled:true});}catch(err){notification={error:'Event cancelled, but notification delivery could not be confirmed.'};}}
+ if(event&&b.notify&&!req.supportAdmin){try{notification=await require('../services/notificationService').notifyHoaEventPublished({eventId:event.id,neighborhoodId:actor.neighborhood_id,title:event.title,cancelled:true});}catch(err){notification={error:'Event cancelled, but notification delivery could not be confirmed.'};}}
  return res.json({success:true,status:event?'cancelled':'published',notification});
 }
 
