@@ -13,7 +13,15 @@ async function history(req,res){
   const result=await pool.query("SELECT c.id,c.campaign_id,c.resident_id,c.channel,c.recipient,c.subject,c.is_test,c.status,c.prepared_at,c.confirmed_at,r.first_name,r.last_name FROM hoa_resident_communications c LEFT JOIN hoa_residents r ON r.id=c.resident_id AND r.neighborhood_id=c.neighborhood_id WHERE c.neighborhood_id=$1 ORDER BY c.prepared_at DESC,c.id DESC LIMIT 1001",[req.boardNeighborhoodId]);
   // Independent of the recent history limit. Match the resident's current contact,
   // not a previous address, and never count internal tests or prepared drafts.
-  const sent=await pool.query("SELECT r.id,c.channel,MAX(c.confirmed_at) AS confirmed_at FROM hoa_residents r JOIN hoa_resident_communications c ON c.resident_id=r.id AND c.neighborhood_id=r.neighborhood_id WHERE r.neighborhood_id=$1 AND c.is_test=FALSE AND c.status='sent_manual' AND ((c.channel='email' AND lower(trim(r.email))=c.recipient) OR (c.channel='sms' AND right(regexp_replace(coalesce(r.phone,''),'[^0-9]','','g'),10)=right(c.recipient,10))) GROUP BY r.id,c.channel",[req.boardNeighborhoodId]);
+  const sent=await pool.query(`WITH contacts AS (
+    SELECT id, 'email'::text AS channel, lower(trim(email)) AS recipient FROM hoa_residents WHERE neighborhood_id=$1 AND approval_status='approved' AND nullif(trim(email),'') IS NOT NULL
+    UNION ALL
+    SELECT id, 'sms'::text, '+'||'1'||right(regexp_replace(coalesce(phone,''),'[^0-9]','','g'),10) FROM hoa_residents WHERE neighborhood_id=$1 AND approval_status='approved' AND length(regexp_replace(coalesce(phone,''),'[^0-9]','','g')) IN (10,11)
+  ) SELECT r.id,r.channel,COALESCE(CASE WHEN o.changed_at>=COALESCE(c.confirmed_at,'-infinity'::timestamptz) THEN o.sent ELSE c.confirmed_at IS NOT NULL END,false) AS sent,
+    CASE WHEN o.changed_at>=COALESCE(c.confirmed_at,'-infinity'::timestamptz) THEN CASE WHEN o.sent THEN o.changed_at END ELSE c.confirmed_at END AS confirmed_at
+    FROM contacts r
+    LEFT JOIN LATERAL (SELECT max(confirmed_at) AS confirmed_at FROM hoa_resident_communications WHERE neighborhood_id=$1 AND resident_id=r.id AND channel=r.channel AND recipient=r.recipient AND is_test=FALSE AND status='sent_manual') c ON true
+    LEFT JOIN LATERAL (SELECT sent,changed_at FROM hoa_resident_sent_overrides WHERE neighborhood_id=$1 AND resident_id=r.id AND channel=r.channel AND recipient=r.recipient ORDER BY changed_at DESC,id DESC LIMIT 1) o ON true`,[req.boardNeighborhoodId]);
   res.json({records:result.rows.slice(0,1000),possibly_truncated:result.rows.length>1000,resident_sent:sent.rows,announcement_receipts_supported:false});
  }catch(e){return failed(res,e);}
 }
@@ -58,4 +66,17 @@ async function confirmSent(req,res){
   return res.json({status:'sent_manual',confirmed:r.rowCount,delivery_verified:false});
  }catch(e){return failed(res,e);}
 }
-module.exports={history,prepare,confirmSent};
+async function setResidentSent(req,res){
+ respond(res);
+ const b=req.body||{},id=req.params.residentId;
+ if(!isId(id)||!['email','sms'].includes(b.channel)||typeof b.sent!=='boolean')return res.status(400).json({error:'Invalid resident sent status'});
+ try{
+  const {rows:[r]}=await pool.query("SELECT r.id,r.email,r.phone FROM hoa_residents r JOIN hoa_neighborhoods n ON n.id=r.neighborhood_id WHERE r.id=$1 AND r.neighborhood_id=$2 AND r.approval_status='approved' AND n.onboarding_complete=FALSE",[id,req.boardNeighborhoodId]);
+  if(!r)return res.status(409).json({error:'Resident unavailable or onboarding is complete'});
+  const recipient=b.channel==='email'?mail(String(r.email||'').trim()):phone(r.phone);
+  if(!recipient)return res.status(400).json({error:'Add a valid contact address first'});
+  const {rows:[record]}=await pool.query("INSERT INTO hoa_resident_sent_overrides(neighborhood_id,resident_id,channel,recipient,sent,changed_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING sent,changed_at",[req.boardNeighborhoodId,id,b.channel,recipient,b.sent,req.boardResidentId]);
+  return res.json(record);
+ }catch(e){return failed(res,e);}
+}
+module.exports={history,prepare,confirmSent,setResidentSent};
