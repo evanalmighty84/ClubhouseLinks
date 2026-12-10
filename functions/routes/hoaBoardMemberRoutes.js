@@ -107,4 +107,6 @@ router.post('/:boardId/desktop/onboarding', roster.requireBoardSession, desktop.
 
 router.post('/:boardId/desktop/communications/resident/:residentId/status', roster.requireBoardSession, communications.setResidentSent);
 
+router.post('/:boardId/resident-roster/:targetId/remove', roster.requireBoardSession, roster.removeResident);
+
 module.exports = router;
