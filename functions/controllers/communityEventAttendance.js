@@ -172,4 +172,35 @@ function optionalEventActor(req,res,next) {
     if(!req.get("Authorization")) return next();
     return requireEventActor(req,res,next);
 }
-module.exports={issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
+
+async function attendees(req,res) {
+    if (!/^\d+$/.test(req.params.eventId)) return problem(res,400,"Invalid event.");
+    try {
+        const event=await pool.query("SELECT id FROM hoa_events WHERE id=$1 AND neighborhood_id=$2 AND status='published'",[req.params.eventId,req.eventActor.neighborhood_id]);
+        if(!event.rows.length)return problem(res,404,"Event not found.");
+        // Named signups are management information, not a public resident directory.
+        if(req.eventActor.board_of_directors!==true) return problem(res,403,"Only authorized community board members may view named attendees.");
+        const {rows}=await pool.query(`SELECT CONCAT_WS(' ',r.first_name,r.last_name) AS name, s.guest_count::integer AS guest_count
+          FROM hoa_event_rsvps s JOIN hoa_residents r ON r.id=s.resident_id
+          WHERE s.event_id=$1 AND s.status='going' AND r.neighborhood_id=$2
+          ORDER BY r.first_name,r.last_name,r.id LIMIT 1000`,[req.params.eventId,req.eventActor.neighborhood_id]);
+        res.set("Cache-Control","no-store");
+        return res.json({success:true,attendees:rows});
+    }catch(e){console.error("Event attendees:",e.code);return problem(res,500,"Unable to load attendees.");}
+}
+async function neighborSearch(req,res) {
+    const q=String(req.query.q||"").trim();
+    if(q.length<2||q.length>100)return problem(res,400,"Enter 2–100 characters.");
+    try {
+        const {rows}=await pool.query(`SELECT id::integer AS id, COALESCE(first_name,'') AS first_name,
+          COALESCE(last_name,'') AS last_name, NULL::text AS address, neighborhood_id::integer AS neighborhood_id
+          FROM hoa_residents WHERE neighborhood_id=$1 AND id<>$2 AND approval_status='approved'
+          AND (STRPOS(LOWER(CONCAT_WS(' ',first_name,last_name)),LOWER($3))>0
+          OR STRPOS(LOWER(COALESCE(address,'')),LOWER($3))>0)
+          ORDER BY first_name,last_name,id LIMIT 15`,[req.eventActor.neighborhood_id,req.eventActor.id,q]);
+        res.set("Cache-Control","no-store");
+        return res.json({success:true,residents:rows});
+    }catch(e){console.error("Neighbor search:",e.code);return problem(res,500,"Unable to search neighbors.");}
+}
+
+module.exports={attendees,neighborSearch,issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
