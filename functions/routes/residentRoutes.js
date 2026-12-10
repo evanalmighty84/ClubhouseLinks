@@ -284,8 +284,8 @@ router.get("/:residentId/community-events/:eventId/rsvp", eventAttendance.requir
 router.post("/:residentId/community-events/:eventId/rsvp", eventWriteLimit, eventAttendance.requireEventActor, eventAttendance.setRsvp);
 
 const directoryReadLimit = eventRateLimit({windowMs:60*1000,limit:90,standardHeaders:"draft-8",legacyHeaders:false});
-router.get("/:residentId/community-events/:eventId/attendees", directoryReadLimit, eventAttendance.requireEventActor, eventAttendance.attendees);
-router.get("/:residentId/neighbors/search", directoryReadLimit, eventAttendance.requireEventActor, eventAttendance.neighborSearch);
+router.get("/:residentId/community-events/:eventId/attendees", directoryReadLimit, eventAttendance.requireDirectoryActor, eventAttendance.attendees);
+router.get("/:residentId/neighbors/search", directoryReadLimit, eventAttendance.requireDirectoryActor, eventAttendance.neighborSearch);
 
 router.post("/:residentId/community-events/:eventId/manage", eventWriteLimit, eventAttendance.requireEventActor, eventAttendance.manageEvent);
 module.exports = router;
