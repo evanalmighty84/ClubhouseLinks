@@ -97,4 +97,9 @@ router.get('/:boardId/desktop/dashboard', roster.requireBoardSession, desktop.da
 router.get('/:boardId/desktop/events/:eventId/attendees', roster.requireBoardSession, desktop.attendees);
 router.post('/:boardId/desktop/events', roster.requireBoardSession, desktop.create);
 
+const communications = require('../controllers/hoaResidentCommunicationsController');
+router.get('/:boardId/desktop/communications', roster.requireBoardSession, communications.history);
+router.post('/:boardId/desktop/communications', roster.requireBoardSession, communications.prepare);
+router.post('/:boardId/desktop/communications/:campaignId/confirm', roster.requireBoardSession, communications.confirmSent);
+
 module.exports = router;
