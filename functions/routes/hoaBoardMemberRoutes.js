@@ -109,4 +109,6 @@ router.post('/:boardId/desktop/communications/resident/:residentId/status', rost
 
 router.post('/:boardId/resident-roster/:targetId/remove', roster.requireBoardSession, roster.removeResident);
 
+router.post('/:boardId/desktop/vendors/:vendorId', roster.requireBoardSession, desktop.changeVendor);
+
 module.exports = router;
