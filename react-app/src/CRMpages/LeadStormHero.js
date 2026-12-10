@@ -4,7 +4,11 @@ import "./LeadStormHero.css";
 import ClubhouseParty from "../components/HOANewPicture.png";
 const Gelu = "https://res.cloudinary.com/drna15e8q/image/upload/v1796094056/gelu_uvh8tg.png";
 const videoBase = "https://res.cloudinary.com/drna15e8q/video/upload/";
-const videoId = "image-to-video/i2v_c1ea6288810b4eccbd47b1209ccbd300";
+const communityClips = [
+    { id: "image-to-video/i2v_c1ea6288810b4eccbd47b1209ccbd300", title: "Wine & game night", caption: "Make the clubhouse a place to connect." },
+    { id: "image-to-video/i2v_c4d22c90689b4e208c26795395544d70", title: "Neighborhood experiences", caption: "Bring neighbors together through shared experiences." },
+    { id: "image-to-video/i2v_9b7b46544f434a369042dc7bdbc9fc5c", title: "Community connections", caption: "Create lasting memories close to home." },
+];
 const features = [
     ["phone", "Resident app", "Discover events, RSVP, connect with neighbors and request local services."],
     ["board", "Board portal", "Onboard residents, manage events, publish announcements and coordinate communications."],
@@ -24,6 +28,14 @@ export default function LeadStormHero() {
     const reduceMotion = useReducedMotion();
     const [playing, setPlaying] = useState(false);
     const [videoFailed, setVideoFailed] = useState(false);
+    const [clipIndex, setClipIndex] = useState(0);
+    const clip = communityClips[clipIndex];
+    const videoId = clip.id;
+    const advanceClip = () => {
+        setVideoFailed(false);
+        setPlaying(false);
+        setClipIndex(index => (index + 1) % communityClips.length);
+    };
     const video = useRef(null);
     useEffect(() => {
         if (reduceMotion && video.current) video.current.pause();
@@ -31,7 +43,7 @@ export default function LeadStormHero() {
     const toggleVideo = async () => {
         if (!video.current) return;
         if (!video.current.paused) video.current.pause();
-        else { try { await video.current.play(); } catch { setVideoFailed(true); } }
+        else { try { await video.current.play(); } catch { setPlaying(false); } }
     };
     return (
         <section className="cl-community" aria-label="Clubhouse Links community engagement">
@@ -50,10 +62,10 @@ export default function LeadStormHero() {
                     </motion.div>
                     <div className="cl-video-card">
                         <div className="cl-video-frame">
-                            {!videoFailed ? <video ref={video} src={`${videoBase}f_mp4,q_auto/${videoId}.mp4`} poster={`${videoBase}so_0,f_jpg,q_auto/${videoId}.jpg`} autoPlay={!reduceMotion} muted loop playsInline preload="metadata" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setVideoFailed(true)} aria-label="Illustrative neighborhood wine and game night"/> : <iframe title="Neighborhood wine and game night" src="https://player.cloudinary.com/embed/?cloud_name=drna15e8q&public_id=image-to-video%2Fi2v_c1ea6288810b4eccbd47b1209ccbd300" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen />}
-                            {!videoFailed && <button className="cl-video-control" onClick={toggleVideo} aria-label={playing ? "Pause wine night video" : "Play wine night video"}>{playing ? "Ⅱ" : "▶"}</button>}
+                            {!videoFailed ? <video key={videoId} ref={video} src={`${videoBase}f_mp4,q_auto/${videoId}.mp4`} poster={`${videoBase}so_0,f_jpg,q_auto/${videoId}.jpg`} autoPlay={!reduceMotion || playing} muted playsInline onEnded={advanceClip} preload="metadata" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setVideoFailed(true)} aria-label={clip.title}/> : <iframe key={videoId} title={clip.title} src={`https://player.cloudinary.com/embed/?cloud_name=drna15e8q&public_id=${encodeURIComponent(videoId)}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen />}
+                            {!videoFailed && <button className="cl-video-control" onClick={toggleVideo} aria-label={playing ? "Pause community video" : "Play community video"}>{playing ? "Ⅱ" : "▶"}</button>}
                         </div>
-                        <div className="cl-video-caption"><span>COMMUNITY EXPERIENCES</span><strong>Wine & game night</strong><small>Make the clubhouse a place to connect.</small></div>
+                        <div className="cl-video-caption"><span>COMMUNITY EXPERIENCES</span><strong>{clip.title}</strong><small>{clip.caption}</small></div>
                     </div>
                 </div>
                 <div className="cl-values"><span>Neighborhood events</span><span>Resident connections</span><span>Local partnerships</span></div>
