@@ -126,7 +126,7 @@ async function listResidents(req, res) {
         if (!community) return err(res, 404, 'Board community not found');
         const {rows} = await pool.query(
             `SELECT r.id, r.first_name, r.last_name, r.approval_status, r.board_of_directors,
-                r.created_at, r.email,
+                r.created_at, r.email, r.phone,
                 EXISTS (
                     SELECT 1 FROM hoa_residents verified
                     WHERE verified.neighborhood_id = r.neighborhood_id
@@ -148,50 +148,36 @@ async function listResidents(req, res) {
         return err(res, 500, 'Unable to load residents');
     }
 }
-async function updateResident(req, res) {
-    if (!isId(req.params.targetId)) return err(res, 400, 'Invalid resident ID');
-    const input = req.body || {};
-    const permitted = ['first_name', 'last_name', 'approval_status', 'email'];
-    const keys = Object.keys(input);
-    if (!keys.length || keys.some(key => !permitted.includes(key)))
-        return err(res, 400, 'Only name, email and approval status may be edited');
-    for (const key of ['first_name', 'last_name']) {
-        if (key in input && (typeof input[key] !== 'string' ||
-            !input[key].trim() || input[key].trim().length > 80))
-            return err(res, 400, 'Invalid resident name');
-    }
-    if ('email' in input && input.email !== null && input.email !== '' && !normalizeRosterEmail(input.email)) return err(res, 400, 'Invalid resident email');
-    if ('approval_status' in input &&
-        !['pending', 'approved', 'rejected'].includes(input.approval_status))
-        return err(res, 400, 'Invalid approval status');
-    try {
-        // Never let a board member change another board member's role, status,
-        // or identity. Never change neighborhood, phone, verification or address.
-        const {rows: [row]} = await pool.query(
-            `UPDATE hoa_residents SET
-                first_name = COALESCE($3::text, first_name),
-                last_name = COALESCE($4::text, last_name),
-                approval_status = COALESCE($5::text, approval_status),
-                approved_at = CASE
-                   WHEN $5::text = 'approved' THEN NOW()
-                   WHEN $5::text IN ('pending', 'rejected') THEN NULL
-                   ELSE approved_at END,
-                email = CASE WHEN $6::boolean THEN $7::text ELSE email END,
-                updated_at = NOW()
-             WHERE id = $1 AND neighborhood_id = $2
-               AND COALESCE(board_of_directors, FALSE) = FALSE
-             RETURNING id, first_name, last_name, approval_status, board_of_directors, email`,
-            [req.params.targetId, req.boardNeighborhoodId,
-                input.first_name?.trim() ?? null, input.last_name?.trim() ?? null,
-                input.approval_status ?? null, 'email' in input, normalizeRosterEmail(input.email)]);
-        if (!row) return err(res, 404, 'Resident not found or board-managed record');
-        return res.json({success: true, resident: row});
-    } catch (e) {
-        console.error('Board resident update failed:', e?.code || e?.name);
-        return err(res, 500, 'Unable to update resident');
-    }
+async function updateResident(req,res){
+ if(!isId(req.params.targetId))return err(res,400,'Invalid resident ID');
+ const input=req.body||{},keys=Object.keys(input);
+ if(!keys.length||keys.some(k=>!['first_name','last_name','approval_status','email','phone'].includes(k)))return err(res,400,'Invalid editable fields');
+ for(const k of ['first_name','last_name'])if(k in input&&(typeof input[k]!=='string'||!input[k].trim()||input[k].trim().length>80))return err(res,400,'Invalid resident name');
+ if('email' in input&&input.email!==null&&input.email!==''&&!normalizeRosterEmail(input.email))return err(res,400,'Invalid resident email');
+ if('approval_status' in input&&!['pending','approved','rejected'].includes(input.approval_status))return err(res,400,'Invalid approval status');
+ const phone='phone' in input?phoneE164(input.phone):null;
+ if('phone' in input&&!phone)return err(res,400,'A valid US mobile number is required');
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  if(phone)await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[String(req.boardNeighborhoodId)+':'+phone]);
+  const {rows:[current]}=await client.query("SELECT id,phone,sms_verified FROM hoa_residents WHERE id=$1 AND neighborhood_id=$2 AND COALESCE(board_of_directors,FALSE)=FALSE FOR UPDATE",[req.params.targetId,req.boardNeighborhoodId]);
+  if(!current){await client.query('ROLLBACK');return err(res,404,'Resident not found or protected board record');}
+  const changed=phone!==null&&phoneE164(current.phone)!==phone;
+  if(changed&&current.sms_verified){await client.query('ROLLBACK');return err(res,409,'Verified app phone numbers must be changed through account support to protect account ownership.');}
+  if(changed){const duplicate=await client.query("SELECT id FROM hoa_residents WHERE neighborhood_id=$1 AND id<>$2 AND right(regexp_replace(coalesce(phone,''),'[^0-9]','','g'),10)=$3 LIMIT 1",[req.boardNeighborhoodId,current.id,phone.slice(2)]);if(duplicate.rowCount){await client.query('ROLLBACK');return err(res,409,'Phone already belongs to a resident in this community');}}
+  const {rows:[row]}=await client.query("UPDATE hoa_residents SET first_name=coalesce($3,first_name),last_name=coalesce($4,last_name),approval_status=coalesce($5,approval_status),approved_at=CASE WHEN $5='approved' THEN coalesce(approved_at,now()) WHEN $5 IN ('pending','rejected') THEN NULL ELSE approved_at END,email=CASE WHEN $6::boolean THEN $7::text ELSE email END,phone=CASE WHEN $8::boolean THEN $9::text ELSE phone END,sms_verified=CASE WHEN $8::boolean THEN FALSE ELSE sms_verified END,updated_at=now() WHERE id=$1 AND neighborhood_id=$2 RETURNING id,first_name,last_name,approval_status,board_of_directors,email,phone",[current.id,req.boardNeighborhoodId,input.first_name?.trim()??null,input.last_name?.trim()??null,input.approval_status??null,'email' in input,normalizeRosterEmail(input.email),changed,phone?.slice(2)??null]);
+  await client.query('COMMIT');return res.json({success:true,resident:row});
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});console.error('Board resident update failed:',e.code||e.name);return err(res,500,'Unable to update resident');}finally{client.release();}
 }
-
+async function removeResident(req,res){
+ if(!isId(req.params.targetId)||req.body?.confirm_remove!==true)return err(res,400,'Explicit removal confirmation required');
+ try{
+  const result=await pool.query("UPDATE hoa_residents SET approval_status='rejected',approved_at=NULL,updated_at=now() WHERE id=$1 AND neighborhood_id=$2 AND COALESCE(board_of_directors,FALSE)=FALSE RETURNING id",[req.params.targetId,req.boardNeighborhoodId]);
+  if(!result.rowCount)return err(res,404,'Resident not found or protected board record');
+  return res.json({success:true,message:'Resident access rejected; historical records retained.'});
+ }catch(e){return err(res,500,'Unable to remove resident');}
+}
 /**
  * A verified board member may register a resident only in their own HOA.
  * Approval is immediate, but this does not verify ownership of the resident's
@@ -421,4 +407,4 @@ async function discoverSession(req, res) {
     }
 }
 
-module.exports = {discoverSession, beginSession, verifySession, requireBoardSession, listResidents, updateResident, createResident, extractDirectory, importDirectory};
+module.exports = {discoverSession, beginSession, verifySession, requireBoardSession, listResidents, updateResident, removeResident, createResident, extractDirectory, importDirectory};
