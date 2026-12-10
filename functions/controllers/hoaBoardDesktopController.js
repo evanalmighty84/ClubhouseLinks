@@ -49,4 +49,13 @@ async function create(req,res){
     return boardEvents.createEvent(req,res);
   }catch(e){return fail(res,e);}
 }
-module.exports={dashboard,attendees,create};
+async function getOnboarding(req,res){
+ privateResponse(res);
+ try{const {rows:[r]}=await pool.query('SELECT onboarding_complete,onboarding_completed_at FROM hoa_neighborhoods WHERE id=$1 AND active=TRUE',[req.boardNeighborhoodId]);if(!r)return res.status(404).json({error:'Community not found'});return res.json(r);}catch(e){return fail(res,e);}
+}
+async function setOnboarding(req,res){
+ privateResponse(res);
+ if(typeof req.body?.complete!=='boolean')return res.status(400).json({error:'Completion must be true or false'});
+ try{const {rows:[r]}=await pool.query('UPDATE hoa_neighborhoods SET onboarding_complete=$2,onboarding_completed_at=CASE WHEN $2 THEN COALESCE(onboarding_completed_at,now()) ELSE NULL END,onboarding_completed_by=CASE WHEN $2 THEN COALESCE(onboarding_completed_by,$3::bigint) ELSE NULL END WHERE id=$1 AND active=TRUE RETURNING onboarding_complete,onboarding_completed_at',[req.boardNeighborhoodId,req.body.complete,req.boardResidentId]);if(!r)return res.status(404).json({error:'Community not found'});return res.json(r);}catch(e){return fail(res,e);}
+}
+module.exports={dashboard,attendees,create,getOnboarding,setOnboarding};
