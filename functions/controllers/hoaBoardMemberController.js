@@ -594,6 +594,17 @@ exports.createEvent =
              */
 
             if (imageBase64) {
+                const moderation = await require("../services/eventPhotoModeration")
+                    .moderateEventPhoto(imageBase64, hoaMember.neighborhood_id);
+                if (moderation !== "approved") {
+                    return res.status(moderation === "unavailable" ? 503 : 422).json({
+                        success: false,
+                        code: moderation === "unavailable" ? "EVENT_PHOTO_MODERATION_UNAVAILABLE" : "EVENT_PHOTO_REJECTED",
+                        error: moderation === "unavailable"
+                            ? "Photo verification is temporarily unavailable. Please retry or publish without a photo."
+                            : "This photo cannot be published. Please choose another photo or publish without one."
+                    });
+                }
 
                 const uploadResult =
                     await cloudinary
