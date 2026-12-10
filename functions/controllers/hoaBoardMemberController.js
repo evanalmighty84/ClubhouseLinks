@@ -271,6 +271,7 @@ exports.getEvents =
                     WHERE
                         e.neighborhood_id =
                         $1
+                        AND e.status <> 'cancelled'
                         AND ($2::boolean OR COALESCE(to_jsonb(e)->>'organizer_type','board')='board')
 
                     ORDER BY
