@@ -783,6 +783,23 @@ exports.createEvent =
             const savedEvent =
                 insertResult.rows[0];
 
+            // Desktop-only event invitation selection, atomic with event creation.
+            if(req.desktopBoard){
+                for(const [type,key] of [['resident','resident_invitee_ids'],['vendor','vendor_invitee_ids']]){
+                    const ids=body[key]??[];
+                    if(!Array.isArray(ids)||ids.length>500||ids.some(id=>!/^[1-9]\d{0,17}$/.test(String(id)))){
+                        throw Error('Invalid event invitee selection');
+                    }
+                    const unique=[...new Set(ids.map(String))];
+                    if(!unique.length)continue;
+                    const eligible=await client.query(type==='resident'
+                        ?"SELECT id FROM hoa_residents WHERE neighborhood_id=$1 AND approval_status='approved' AND id=ANY($2::bigint[])"
+                        :"SELECT v.id FROM hoa_vendors v WHERE v.active=TRUE AND v.id=ANY($2::bigint[]) AND (v.neighborhood_id=$1 OR EXISTS(SELECT 1 FROM hoa_community_vendors cv WHERE cv.vendor_id=v.id AND cv.neighborhood_id=$1 AND cv.active=TRUE)) AND NOT EXISTS(SELECT 1 FROM hoa_board_vendor_preferences p WHERE p.vendor_id=v.id AND p.neighborhood_id=$1 AND p.removed=TRUE)",[neighborhoodId,unique]);
+                    if(eligible.rowCount!==unique.length)throw Error('Event invitees no longer eligible');
+                    await client.query("INSERT INTO hoa_board_event_invitees(event_id,invitee_type,invitee_id) SELECT $1,$2,unnest($3::bigint[])",[savedEvent.id,type,unique]);
+                }
+            }
+
 
             await client.query(
                 "COMMIT"
