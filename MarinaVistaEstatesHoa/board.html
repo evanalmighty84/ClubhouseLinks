@@ -103,7 +103,9 @@ function appendEventActions(card,ev,session){
  const feedback=node('p');feedback.setAttribute('role','status');
  const edit=node('button','Edit event'),alert=node('button','Send app alert'),email=node('button','Send branded email');
  for(const b of [edit,alert,email])b.type='button';
- actions.append(edit,alert,email);card.append(actions,panel,feedback);
+ const remove=node('button','Cancel event');remove.type='button';remove.style.color='#a51d36';remove.style.background='#fff0f2';remove.style.borderColor='#e8a5b0';
+ if(ev.organizer_type==='board')actions.append(edit,alert,email);actions.append(remove);card.append(actions,panel,feedback);
+ remove.onclick=()=>{if(!active())return;reset();panel.append(node('h4','Cancel '+ev.title+'?'),node('p','This removes the event from upcoming feeds and preserves its RSVP history.'));const notify=node('input');notify.type='checkbox';notify.checked=true;const label=node('label','Notify confirmed attendees by app alert');label.className='tick';label.prepend(notify);const yes=node('button','Confirm cancellation'),no=node('button','Keep event');yes.type=no.type='button';panel.append(label,yes,no);no.onclick=()=>{panel.hidden=true;};yes.onclick=async()=>{if(!active()||yes.disabled)return;yes.disabled=true;try{const result=await api(desktopRoute()+'/events/'+encodeURIComponent(ev.id)+'/cancel',{confirm:true,notify:notify.checked},true);if(!active())return;const n=result.notification;await loadDesktop();showStatus('Event cancelled. '+(n?.error|| (n?'Push alerts: '+n.sent+' sent, '+n.failed+' failed.':'No alerts requested.')));}catch(e){feedback.textContent=e.message;yes.disabled=false;}};};
  function active(){return session===token&&token&&Date.now()<expires;}
  function reset(){panel.replaceChildren();panel.hidden=false;feedback.textContent='';}
  edit.onclick=()=>{
@@ -155,7 +157,7 @@ function renderFeeds(d,session){
   if(ev.rsvp_enabled===false)card.append(node('p','Signups disabled'));else if(ev.rsvp_deadline)card.append(node('p','RSVP deadline: '+dateLabel(ev.rsvp_deadline)));
   const b=node('button','View resident signups');b.type='button';const list=node('div');list.className='attendeePanel';
   b.onclick=async()=>{b.disabled=true;try{const result=await api(desktopRoute()+'/events/'+encodeURIComponent(ev.id)+'/attendees',undefined,true);if(session!==token)return;list.replaceChildren();if(!result.attendees.length)list.append(node('p','No confirmed signups yet.'));for(const a of result.attendees)list.append(node('p',a.first_name+' '+a.last_name+' · '+a.guest_count+' guest(s)'));}catch(e){showStatus(e.message)}finally{b.disabled=false}};
-  if(ev.invitees?.length){const invited=node('div');invited.append(node('h4','Selected event invitees'));for(const i of ev.invitees)invited.append(node('p',(i.name||'Unavailable contact')+' · '+i.type+' · '+i.status));card.append(invited);}card.append(b,list);if(isPublished&&ev.organizer_type==='board'&&target===current)appendEventActions(card,ev,session);if(target===past)target.prepend(card);else target.append(card);
+  if(ev.invitees?.length){const invited=node('div');invited.append(node('h4','Selected event invitees'));for(const i of ev.invitees)invited.append(node('p',(i.name||'Unavailable contact')+' · '+i.type+' · '+i.status));card.append(invited);}card.append(b,list);if(isPublished&&target===current)appendEventActions(card,ev,session);if(target===past)target.prepend(card);else target.append(card);
  }
  if(!current.children.length)current.append(node('p','No current or upcoming events.'));
  if(!past.children.length)past.append(node('p','Past community events will appear here.'));
