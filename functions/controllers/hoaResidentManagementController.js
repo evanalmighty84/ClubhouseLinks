@@ -108,6 +108,7 @@ async function requireBoardSession(req, res, next) {
         return err(res, 500, 'Unable to verify board membership');
     }
 }
+const normalizeRosterEmail = value => typeof value === 'string' && value.trim().length <= 254 && /^[^\s@<>;,?&#]+@[^\s@<>;,?&#]+\.[^\s@<>;,?&#]+$/.test(value.trim()) ? value.trim().toLowerCase() : null;
 async function listResidents(req, res) {
     try {
         // Resolve the invite code from the verified board member's neighborhood,
@@ -125,7 +126,7 @@ async function listResidents(req, res) {
         if (!community) return err(res, 404, 'Board community not found');
         const {rows} = await pool.query(
             `SELECT id, first_name, last_name, approval_status, board_of_directors,
-                created_at
+                created_at, email
              FROM hoa_residents
              WHERE neighborhood_id = $1
              ORDER BY last_name NULLS LAST, first_name NULLS LAST, id
@@ -139,15 +140,16 @@ async function listResidents(req, res) {
 async function updateResident(req, res) {
     if (!isId(req.params.targetId)) return err(res, 400, 'Invalid resident ID');
     const input = req.body || {};
-    const permitted = ['first_name', 'last_name', 'approval_status'];
+    const permitted = ['first_name', 'last_name', 'approval_status', 'email'];
     const keys = Object.keys(input);
     if (!keys.length || keys.some(key => !permitted.includes(key)))
-        return err(res, 400, 'Only name and approval status may be edited');
+        return err(res, 400, 'Only name, email and approval status may be edited');
     for (const key of ['first_name', 'last_name']) {
         if (key in input && (typeof input[key] !== 'string' ||
             !input[key].trim() || input[key].trim().length > 80))
             return err(res, 400, 'Invalid resident name');
     }
+    if ('email' in input && input.email !== null && input.email !== '' && !normalizeRosterEmail(input.email)) return err(res, 400, 'Invalid resident email');
     if ('approval_status' in input &&
         !['pending', 'approved', 'rejected'].includes(input.approval_status))
         return err(res, 400, 'Invalid approval status');
@@ -163,13 +165,14 @@ async function updateResident(req, res) {
                    WHEN $5::text = 'approved' THEN NOW()
                    WHEN $5::text IN ('pending', 'rejected') THEN NULL
                    ELSE approved_at END,
+                email = CASE WHEN $6::boolean THEN $7::text ELSE email END,
                 updated_at = NOW()
              WHERE id = $1 AND neighborhood_id = $2
                AND COALESCE(board_of_directors, FALSE) = FALSE
-             RETURNING id, first_name, last_name, approval_status, board_of_directors`,
+             RETURNING id, first_name, last_name, approval_status, board_of_directors, email`,
             [req.params.targetId, req.boardNeighborhoodId,
                 input.first_name?.trim() ?? null, input.last_name?.trim() ?? null,
-                input.approval_status ?? null]);
+                input.approval_status ?? null, 'email' in input, normalizeRosterEmail(input.email)]);
         if (!row) return err(res, 404, 'Resident not found or board-managed record');
         return res.json({success: true, resident: row});
     } catch (e) {
@@ -185,13 +188,15 @@ async function updateResident(req, res) {
  */
 async function createResident(req, res) {
     const input = req.body || {};
-    const allowed = ['first_name', 'last_name', 'phone', 'address'];
+    const allowed = ['first_name', 'last_name', 'phone', 'address', 'email'];
     if (Object.keys(input).some(k => !allowed.includes(k)))
-        return err(res, 400, 'Only resident name, phone and address may be supplied');
+        return err(res, 400, 'Only resident name, phone, address and email may be supplied');
 
     const first = typeof input.first_name === 'string' ? input.first_name.trim() : '';
     const last = typeof input.last_name === 'string' ? input.last_name.trim() : '';
     const phone = phoneE164(input.phone);
+    const email = normalizeRosterEmail(input.email);
+    if (input.email != null && input.email !== '' && !email) return err(res, 400, 'Invalid resident email');
     const address = typeof input.address === 'string' ? input.address.trim() : '';
     if (!first || first.length > 80 || !last || last.length > 80)
         return err(res, 400, 'First and last name are required (maximum 80 characters each)');
@@ -239,15 +244,15 @@ async function createResident(req, res) {
         }
         const {rows: [resident]} = await client.query(
             `INSERT INTO hoa_residents
-                (first_name, last_name, phone, address, neighborhood_id,
+                (first_name, last_name, phone, address, neighborhood_id, email,
                  approval_status, sms_verified, approved_at, access_level,
                  invite_code_used, board_of_directors)
-             VALUES ($1, $2, $3, $4, $5, 'approved', FALSE, NOW(),
+             VALUES ($1, $2, $3, $4, $5, $7, 'approved', FALSE, NOW(),
                      'verified_neighborhood', $6, FALSE)
-             RETURNING id, first_name, last_name, phone, address,
+             RETURNING id, first_name, last_name, phone, address, email,
                        neighborhood_id, approval_status, sms_verified,
                        invite_code_used, board_of_directors`,
-            [first, last, normalizedDigits, address, req.boardNeighborhoodId, invite.code]);
+            [first, last, normalizedDigits, address, req.boardNeighborhoodId, invite.code, email]);
         await client.query('UPDATE hoa_invite_codes SET used_count = COALESCE(used_count, 0) + 1 WHERE code = $1',
             [invite.code]);
         await client.query('COMMIT');
@@ -267,7 +272,7 @@ async function createResident(req, res) {
 
 const XLSX = require('xlsx');
 
-const importFields = ['first_name', 'last_name', 'phone', 'address'];
+const importFields = ['first_name', 'last_name', 'phone', 'address', 'email'];
 function normalizedImportRow(row) {
     const value = key => String(row?.[key] ?? '').trim();
     return Object.fromEntries(importFields.map(key => [key, value(key)]));
