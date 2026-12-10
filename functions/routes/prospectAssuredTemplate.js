@@ -15,6 +15,7 @@ const CLOUD = 'https://res.cloudinary.com/drna15e8q/image/upload/';
 const SITE = 'https://www.clubhouselinks.com/MarinaVistaEstatesHoa/';
 const BANNER = CLOUD+'v1796865209/clubhouse_links_feature_graphic_1024x500_1_osmmyx.png';
 const WEBSITE = CLOUD+'v1796901585/Screenshot_2026-12-10_at_5.19.36_AM_zxt3md.png';
+const CONNECTIONS = CLOUD+'v1796865211/Clubhouse_Links_Community_Connections_vohj7d.png';
 const POKER = CLOUD+'v1796898250/Cozy_Poker_Night_with_Friends_woftdf.png';
 const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const isAssured = body => typeof body==='string' && body.startsWith(TEMPLATE+'\n');
@@ -65,6 +66,7 @@ function assuredHtml(body){
   const colors=[['#e5f4fc','#15698c'],['#f0e8fc','#703ba4'],['#fff1d9','#96580e'],['#e0faf5','#087e78'],['#fdeaf3','#a63073']];let count=0;
   const render=line=>{
     if(line==='[website-preview]')return '<div style="margin:18px 0"><a href="'+SITE+'">'+img(WEBSITE,'Marina Vista Estates community website')+'</a><p style="font-size:13px;color:#50677b">An example of a customized community website.</p><a href="'+SITE+'" style="display:inline-block;background:#17698e;color:#fff;padding:12px 18px;text-decoration:none;border-radius:5px;font-weight:bold">Explore the example community website</a></div>';
+    if(line==='[community-connections]')return image(CONNECTIONS,'Clubhouse Links community connections','Neighborhood events, trusted local businesses and neighbors connecting.');
     if(line==='[poker-night]')return image(POKER,'Neighbors enjoying a poker night','Illustrative neighborhood social event.');
     const shot=SHOTS.find(s=>line==='['+s.name+']');if(shot)return image('cid:'+cid(shot.name),shot.alt,shot.alt+' — example from the board portal manual.');
     if(line.startsWith('## '))return '<h2 style="font-size:21px;color:#17698e;line-height:1.25;margin:24px 0 10px">'+esc(line.slice(3))+'</h2>';
