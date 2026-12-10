@@ -527,7 +527,8 @@ async function notifyHoaEventPublished({
                                            neighborhoodName,
                                            boardResidentId,
                                            title,
-                                           startsAt
+                                           startsAt,
+                                           reminder = false
                                        }) {
 
     const cleanEventId =
@@ -606,6 +607,7 @@ async function notifyHoaEventPublished({
                     r.neighborhood_id =
                     $1
 
+                    AND r.approval_status = 'approved'
                     AND d.active =
                         TRUE
 
@@ -650,11 +652,11 @@ async function notifyHoaEventPublished({
 
 
     const notificationTitle =
-        `New Event in ${safeNeighborhoodName}`;
+        reminder ? `Event Reminder in ${safeNeighborhoodName}` : `New Event in ${safeNeighborhoodName}`;
 
 
     const notificationBody =
-        `Your HOA posted "${safeTitle}". ` +
+        (reminder ? `Reminder: "${safeTitle}". ` : `Your HOA posted "${safeTitle}". `) +
         `Tap to view the event details.`;
 
 
