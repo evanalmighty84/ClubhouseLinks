@@ -3807,6 +3807,11 @@ exports.createNeighborContactRequest =
             const vendor =
                 vendorResult.rows[0];
 
+            if (!vendor.active) return res.status(400).json({success:false,error:"This vendor is not active."});
+            const approvedTarget = await pool.query("SELECT 1 FROM hoa_residents WHERE id=$1 AND approval_status='approved'",[targetResidentId]);
+            if (!approvedTarget.rowCount) return res.status(404).json({success:false,error:"Neighbor not available."});
+
+
 
             /*
              * Make sure the target resident really
