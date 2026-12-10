@@ -1,6 +1,7 @@
 'use strict';
 const express=require('express');
 const crypto=require('crypto');
+const {isAssured,assuredHtml,assuredInlineImages}=require('./prospectAssuredTemplate');
 const pool=require('../db/db');
 const router=express.Router();
 const equal=(a,b)=>crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(),crypto.createHash('sha256').update(b).digest());
@@ -221,6 +222,7 @@ function marinaWelcomeHtml(body, balanced=false){
   return '<!doctype html><html><body style="margin:0;background:#e6f3fb"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e6f3fb"><tr><td align="center"><table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;background:white;font-family:Arial,Helvetica,sans-serif;color:#153348;font-size:16px;line-height:1.55"><tr><td style="background:#121c40;color:white;padding:20px;text-align:center">'+(balanced?'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed"><tr><td width="22%" align="center" valign="middle"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0"></td><td width="56%" align="center" valign="middle" style="font-size:20px;line-height:1.2;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="22%" align="center" valign="middle"><img src="'+tha+'" alt="THA Management logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0;border-radius:6px"></td></tr></table>':'<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="74" align="center"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" style="width:64px;height:auto"></td><td align="center" style="font-size:24px;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="74" align="center"><img src="'+tha+'" alt="THA Management logo" width="64" style="width:64px;height:auto"></td></tr></table>')+'<p style="margin:12px 0 0">Marina Vista Estates &bull; THA Management</p></td></tr><tr><td style="padding:20px"><h1 style="font-size:25px;color:#17698e;line-height:1.2;margin:0 0 18px">Welcome to your new community management portal!</h1>'+lines.map(render).join('')+'</td></tr><tr><td style="background:#121c40;color:#fff;text-align:center;padding:20px"><strong>Bringing neighborhoods to life.</strong><br><span style="color:#29dce9;font-size:13px">Community Events &bull; Local Businesses &bull; Neighbors Connecting</span></td></tr></table></td></tr></table></body></html>';
 }
 function prospectHtml(body){
+  if(isAssured(body))return assuredHtml(body);
   if(body.startsWith(MARINA_WELCOME_V1+'\n'))return marinaWelcomeHtml(body);
   if(body.startsWith(MARINA_WELCOME_V2+'\n'))return marinaWelcomeHtml(body,true);
   const escapeHtml=value=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -273,6 +275,10 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
     }catch{
       await client.query('ROLLBACK');return res.status(409).json({error:'Approved PDF missing or does not match'});
     }
+    // Inline assets for the new versioned template are derived only from the
+    // checksum-verified, explicitly approved manual; no caller paths or URLs.
+    try{attachments.push(...assuredInlineImages(d.body_text,attachments));}
+    catch{await client.query('ROLLBACK');return res.status(409).json({error:'Approved Assured board portal manual required for inline screenshots'});}
     await lockRecipients(client,d.recipient,cc);
     const eligible=await client.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.prospect_id=p.id AND v.is_active=true WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[d.prospect_id,d.recipient]);
     const duplicate=await client.query("SELECT id FROM sales_prospect_drafts WHERE id<>$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND status IN ('sending','sent','uncertain') LIMIT 1",[d.id,d.recipient,d.subject,d.body_text]);
