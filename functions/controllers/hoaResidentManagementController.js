@@ -125,11 +125,22 @@ async function listResidents(req, res) {
             [req.boardNeighborhoodId]);
         if (!community) return err(res, 404, 'Board community not found');
         const {rows} = await pool.query(
-            `SELECT id, first_name, last_name, approval_status, board_of_directors,
-                created_at, email
-             FROM hoa_residents
-             WHERE neighborhood_id = $1
-             ORDER BY last_name NULLS LAST, first_name NULLS LAST, id
+            `SELECT r.id, r.first_name, r.last_name, r.approval_status, r.board_of_directors,
+                r.created_at, r.email,
+                EXISTS (
+                    SELECT 1 FROM hoa_residents verified
+                    WHERE verified.neighborhood_id = r.neighborhood_id
+                      AND verified.sms_verified IS TRUE
+                      AND (verified.id = r.id OR (
+                          length(regexp_replace(coalesce(r.phone,''), '[^0-9]', '', 'g')) IN (10,11)
+                          AND length(regexp_replace(coalesce(verified.phone,''), '[^0-9]', '', 'g')) IN (10,11)
+                          AND right(regexp_replace(coalesce(verified.phone,''), '[^0-9]', '', 'g'),10)
+                              = right(regexp_replace(coalesce(r.phone,''), '[^0-9]', '', 'g'),10)
+                      ))
+                ) AS app_registered
+             FROM hoa_residents r
+             WHERE r.neighborhood_id = $1
+             ORDER BY r.last_name NULLS LAST, r.first_name NULLS LAST, r.id
              LIMIT 500`, [req.boardNeighborhoodId]);
         return res.json({success: true, community, residents: rows});
     } catch (e) {
