@@ -114,4 +114,5 @@ router.post('/:boardId/desktop/vendors/:vendorId', roster.requireBoardSession, d
 router.patch('/:boardId/desktop/events/:eventId', roster.requireBoardSession, desktop.editEvent);
 const eventReminderLimit=rateLimit({windowMs:60000,limit:2,standardHeaders:'draft-8',legacyHeaders:false});
 router.post('/:boardId/desktop/events/:eventId/remind', roster.requireBoardSession,eventReminderLimit,desktop.remindEvent);
+router.post('/:boardId/desktop/events/:eventId/cancel', roster.requireBoardSession,eventReminderLimit,(req,res)=>{req.eventActor={id:req.boardResidentId,neighborhood_id:req.boardNeighborhoodId,board_of_directors:true};req.body={...req.body,action:'cancel'};return require('../controllers/communityEventAttendance').manageEvent(req,res);});
 module.exports = router;
