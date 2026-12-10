@@ -528,7 +528,7 @@ async function notifyHoaEventPublished({
                                            boardResidentId,
                                            title,
                                            startsAt,
-                                           reminder = false
+                                           reminder = false, cancelled = false
                                        }) {
 
     const cleanEventId =
@@ -608,6 +608,7 @@ async function notifyHoaEventPublished({
                     $1
 
                     AND r.approval_status = 'approved'
+                    AND (NOT $2::boolean OR EXISTS(SELECT 1 FROM hoa_event_rsvps s WHERE s.event_id=$3 AND s.resident_id=r.id AND s.status='going'))
                     AND d.active =
                         TRUE
 
@@ -628,7 +629,7 @@ async function notifyHoaEventPublished({
                     d.updated_at DESC
             `,
             [
-                cleanNeighborhoodId
+                cleanNeighborhoodId, cancelled, cleanEventId
             ]
         );
 
@@ -652,12 +653,12 @@ async function notifyHoaEventPublished({
 
 
     const notificationTitle =
-        reminder ? `Event Reminder in ${safeNeighborhoodName}` : `New Event in ${safeNeighborhoodName}`;
+        cancelled ? 'Event Cancelled' : reminder ? `Event Reminder in ${safeNeighborhoodName}` : `New Event in ${safeNeighborhoodName}`;
 
 
     const notificationBody =
-        (reminder ? `Reminder: "${safeTitle}". ` : `Your HOA posted "${safeTitle}". `) +
-        `Tap to view the event details.`;
+        (cancelled ? `"${safeTitle}" has been cancelled. ` : reminder ? `Reminder: "${safeTitle}". ` : `Your HOA posted "${safeTitle}". `) +
+        (cancelled ? `Please update your plans.` : `Tap to view the event details.`);
 
 
     const summary = {
@@ -696,7 +697,7 @@ async function notifyHoaEventPublished({
                     device.resident_id,
 
                     notificationType:
-                        "hoa_event_published",
+                        cancelled ? "hoa_event_cancelled" : "hoa_event_published",
 
                     customData: {
 
