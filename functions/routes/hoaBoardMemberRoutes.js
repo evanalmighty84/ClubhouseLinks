@@ -111,4 +111,7 @@ router.post('/:boardId/resident-roster/:targetId/remove', roster.requireBoardSes
 
 router.post('/:boardId/desktop/vendors/:vendorId', roster.requireBoardSession, desktop.changeVendor);
 
+router.patch('/:boardId/desktop/events/:eventId', roster.requireBoardSession, desktop.editEvent);
+const eventReminderLimit=rateLimit({windowMs:60000,limit:2,standardHeaders:'draft-8',legacyHeaders:false});
+router.post('/:boardId/desktop/events/:eventId/remind', roster.requireBoardSession,eventReminderLimit,desktop.remindEvent);
 module.exports = router;
