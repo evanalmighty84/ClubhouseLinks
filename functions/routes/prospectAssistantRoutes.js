@@ -195,16 +195,17 @@ function sendAuth(req,res,next){
 // exact approved body_text, so existing draft/approval checks bind it too.
 // No caller-supplied HTML, image URLs, or arbitrary template code is accepted.
 const MARINA_WELCOME_V1 = '[template:marina-welcome-v1]';
-function marinaWelcomeHtml(body){
+const MARINA_WELCOME_V2 = '[template:marina-welcome-v2]';
+function marinaWelcomeHtml(body, balanced=false){
   const escape=value=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const base='https://clubhouselinks.com/MarinaVistaEstatesHoa/';
   const cloud='https://res.cloudinary.com/drna15e8q/image/upload/';
   const screenshot=cloud+'v1796901585/Screenshot_2026-12-10_at_5.19.36_AM_zxt3md.png';
   const poster=cloud+'v1796879335/Marina_Vista_Poolside_Sunset_Poster_iz5qxg.png';
-  const logo=cloud+'v1785366333/Untitled_design_7_vye3px.png';
-  const tha=cloud+'f_png/v1796877841/tha_nzbijg.jxl';
+  const logo=cloud+(balanced?'e_trim/c_pad,w_200,h_200,b_transparent/':'')+'v1785366333/Untitled_design_7_vye3px.png';
+  const tha=cloud+(balanced?'e_trim/c_pad,w_200,h_200,b_white/':'')+'f_png/v1796877841/tha_nzbijg.jxl';
   const colors=[['#e5f4fc','#15698c'],['#f0e8fc','#703ba4'],['#fff1d9','#96580e'],['#e0faf5','#087e78'],['#fdeaf3','#a63073']];
-  const lines=body.slice(MARINA_WELCOME_V1.length+1).split(/\r?\n/);
+  const lines=body.slice((balanced?MARINA_WELCOME_V2:MARINA_WELCOME_V1).length+1).split(/\r?\n/);
   let count=0;
   const render=line=>{
     if(line==='https://clubhouselinks.com/MarinaVistaEstatesHoa/')return '<p><a style="display:inline-block;background:#17698e;color:#fff;padding:13px 20px;text-decoration:none;border-radius:6px;font-weight:bold" href="'+base+'">Explore your community website</a></p>';
@@ -217,10 +218,11 @@ function marinaWelcomeHtml(body){
     if(!line.trim())return '';
     return '<p style="margin:0 0 14px">'+escape(line)+'</p>';
   };
-  return '<!doctype html><html><body style="margin:0;background:#e6f3fb"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e6f3fb"><tr><td align="center"><table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;background:white;font-family:Arial,Helvetica,sans-serif;color:#153348;font-size:16px;line-height:1.55"><tr><td style="background:#121c40;color:white;padding:20px;text-align:center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="74" align="center"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" style="width:64px;height:auto"></td><td align="center" style="font-size:24px;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="74" align="center"><img src="'+tha+'" alt="THA Management logo" width="64" style="width:64px;height:auto"></td></tr></table><p style="margin:12px 0 0">Marina Vista Estates &bull; THA Management</p></td></tr><tr><td style="padding:20px"><h1 style="font-size:25px;color:#17698e;line-height:1.2;margin:0 0 18px">Welcome to your new community management portal!</h1>'+lines.map(render).join('')+'</td></tr><tr><td style="background:#121c40;color:#fff;text-align:center;padding:20px"><strong>Bringing neighborhoods to life.</strong><br><span style="color:#29dce9;font-size:13px">Community Events &bull; Local Businesses &bull; Neighbors Connecting</span></td></tr></table></td></tr></table></body></html>';
+  return '<!doctype html><html><body style="margin:0;background:#e6f3fb"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e6f3fb"><tr><td align="center"><table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;background:white;font-family:Arial,Helvetica,sans-serif;color:#153348;font-size:16px;line-height:1.55"><tr><td style="background:#121c40;color:white;padding:20px;text-align:center">'+(balanced?'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed"><tr><td width="22%" align="center" valign="middle"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0"></td><td width="56%" align="center" valign="middle" style="font-size:20px;line-height:1.2;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="22%" align="center" valign="middle"><img src="'+tha+'" alt="THA Management logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0;border-radius:6px"></td></tr></table>':'<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="74" align="center"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" style="width:64px;height:auto"></td><td align="center" style="font-size:24px;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="74" align="center"><img src="'+tha+'" alt="THA Management logo" width="64" style="width:64px;height:auto"></td></tr></table>')+'<p style="margin:12px 0 0">Marina Vista Estates &bull; THA Management</p></td></tr><tr><td style="padding:20px"><h1 style="font-size:25px;color:#17698e;line-height:1.2;margin:0 0 18px">Welcome to your new community management portal!</h1>'+lines.map(render).join('')+'</td></tr><tr><td style="background:#121c40;color:#fff;text-align:center;padding:20px"><strong>Bringing neighborhoods to life.</strong><br><span style="color:#29dce9;font-size:13px">Community Events &bull; Local Businesses &bull; Neighbors Connecting</span></td></tr></table></td></tr></table></body></html>';
 }
 function prospectHtml(body){
   if(body.startsWith(MARINA_WELCOME_V1+'\n'))return marinaWelcomeHtml(body);
+  if(body.startsWith(MARINA_WELCOME_V2+'\n'))return marinaWelcomeHtml(body,true);
   const escapeHtml=value=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const linkify=line=>line.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,i)=>{
     if(i%2===0)return escapeHtml(part);
