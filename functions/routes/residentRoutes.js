@@ -287,4 +287,5 @@ const directoryReadLimit = eventRateLimit({windowMs:60*1000,limit:90,standardHea
 router.get("/:residentId/community-events/:eventId/attendees", directoryReadLimit, eventAttendance.requireEventActor, eventAttendance.attendees);
 router.get("/:residentId/neighbors/search", directoryReadLimit, eventAttendance.requireEventActor, eventAttendance.neighborSearch);
 
+router.post("/:residentId/community-events/:eventId/manage", eventWriteLimit, eventAttendance.requireEventActor, eventAttendance.manageEvent);
 module.exports = router;
