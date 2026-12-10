@@ -203,4 +203,39 @@ async function neighborSearch(req,res) {
     }catch(e){console.error("Neighbor search:",e.code);return problem(res,500,"Unable to search neighbors.");}
 }
 
-module.exports={attendees,neighborSearch,issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
+
+async function manageEvent(req,res){
+ const actor=req.eventActor, id=String(req.params.eventId), b=req.body||{};
+ if(!/^[1-9]\d{0,17}$/.test(id)||!['edit','cancel'].includes(b.action))return problem(res,400,'Invalid event action.');
+ let client, event, committed=false;
+ try{
+  client=await pool.connect();await client.query('BEGIN');
+  const result=await client.query("SELECT * FROM hoa_events WHERE id=$1 AND neighborhood_id=$2 AND status='published' FOR UPDATE",[id,actor.neighborhood_id]);
+  const e=result.rows[0];
+  const reject=async(code,msg)=>{await client.query('ROLLBACK');return problem(res,code,msg);};
+  if(!e)return await reject(404,'Published event not found.');
+  const owner=e.organizer_type==='resident'&&String(e.created_by_resident_id)===String(actor.id);
+  const board=actor.board_of_directors===true;
+  if(!(owner||(board&&(b.action==='cancel'||e.organizer_type==='board'))))return await reject(403,'You cannot manage this event.');
+  if(b.action==='cancel'){
+   if(b.confirm!==true||typeof b.notify!=='boolean')return await reject(400,'Confirm cancellation and notification preference.');
+   await client.query("UPDATE hoa_events SET status='cancelled',rsvp_enabled=FALSE,updated_at=NOW() WHERE id=$1",[id]);
+   event=e;
+  }else{
+   if(typeof b.title!=='string'||!b.title.trim()||b.title.length>180||typeof b.description!=='string'||b.description.length>10000||typeof b.address!=='string'||b.address.length>500)return await reject(400,'Invalid event details.');
+   const start=new Date(b.starts_at),end=new Date(b.ends_at);
+   if(!b.starts_at||!b.ends_at||!Number.isFinite(+start)||!Number.isFinite(+end)||end<=start)return await reject(400,'Invalid event dates.');
+   let settings;try{settings=eventSettings({...e,...b});}catch(err){return await reject(400,err.message);}
+   if(settings.deadline&&settings.deadline>start)return await reject(400,'RSVP deadline must precede start.');
+   const {rows:[count]}=await client.query("SELECT COALESCE(SUM(1+guest_count),0)::integer AS total,COALESCE(SUM(guest_count),0)::integer AS guests FROM hoa_event_rsvps WHERE event_id=$1 AND status='going'",[id]);
+   if((settings.max!==null&&settings.max<count.total)||(!settings.guests&&count.guests>0))return await reject(409,'Settings conflict with existing RSVPs.');
+   await client.query("UPDATE hoa_events SET title=$2,description=$3,address=$4,starts_at=$5,ends_at=$6,minimum_attendees=$7,maximum_attendees=$8,rsvp_enabled=$9,allow_guests=$10,rsvp_deadline=$11,updated_at=NOW() WHERE id=$1",[id,b.title.trim(),b.description.trim(),b.address.trim(),start,end,settings.min,settings.max,settings.enabled,settings.guests,settings.deadline]);
+  }
+  await client.query('COMMIT');committed=true;
+ }catch(err){if(client&&!committed)await client.query('ROLLBACK').catch(()=>{});console.error('Event management:',err.code);return problem(res,500,'Unable to update event.');}finally{if(client)client.release();}
+ let notification=null;
+ if(event&&b.notify){try{notification=await require('../services/notificationService').notifyHoaEventPublished({eventId:event.id,neighborhoodId:actor.neighborhood_id,title:event.title,cancelled:true});}catch(err){notification={error:'Event cancelled, but notification delivery could not be confirmed.'};}}
+ return res.json({success:true,status:event?'cancelled':'published',notification});
+}
+
+module.exports={manageEvent,attendees,neighborSearch,issueEventToken,requireEventActor,optionalEventActor,eventSettings,attachAttendance,myRsvp,setRsvp,issueSupportAdmin,supportDeviceAuthorized};
