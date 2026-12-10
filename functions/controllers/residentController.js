@@ -489,11 +489,13 @@ exports.checkPhoneVerification = async (req, res)=> {
                 );
             }
         }
+        const directoryToken = await communityEvents.issueDirectoryToken(phone);
         const eventAccessToken = req.body?.event_resident_id ? await communityEvents.issueEventToken(phone, req.body.event_resident_id) : null;
         return res.status(200).json({
             success: true,
             verified: true,
             phone,
+            ...(directoryToken ? {resident_directory_token: directoryToken} : {}),
             ...(eventAccessToken ? {event_access_token: eventAccessToken} : {}),
             ...(boardAccessToken ? {board_access_token: boardAccessToken} : {})
         });
