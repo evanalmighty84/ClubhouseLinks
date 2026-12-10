@@ -76,4 +76,34 @@ async function changeVendor(req,res){
   return res.json({success:true});
  }catch(e){return fail(res,e);}
 }
-module.exports={dashboard,attendees,create,getOnboarding,setOnboarding,changeVendor};
+
+async function editEvent(req,res){
+ privateResponse(res);
+ const b=req.body||{},id=req.params.eventId;
+ if(!/^[1-9]\d{0,17}$/.test(id)||typeof b.title!=='string'||!b.title.trim()||b.title.length>180||typeof b.description!=='string'||b.description.length>10000||typeof b.address!=='string'||b.address.length>500||!b.starts_at||!b.ends_at)return res.status(400).json({error:'Invalid event details'});
+ const start=new Date(b.starts_at),end=new Date(b.ends_at);
+ if(!Number.isFinite(+start)||!Number.isFinite(+end)||end<=start)return res.status(400).json({error:'End time must follow start time'});
+ let settings;try{settings=attendance.eventSettings(b);}catch(e){return res.status(400).json({error:e.message});}
+ if(settings.deadline&&settings.deadline>start)return res.status(400).json({error:'RSVP deadline must be before the event'});
+ let client;
+ try{
+ client=await pool.connect();await client.query('BEGIN');
+ const {rows:[old]}=await client.query("SELECT id FROM hoa_events WHERE id=$1 AND neighborhood_id=$2 AND organizer_type='board' AND status='published' FOR UPDATE",[id,req.boardNeighborhoodId]);
+ if(!old){await client.query('ROLLBACK');return res.status(404).json({error:'Published board event not found'});}
+ const {rows:[count]}=await client.query("SELECT COALESCE(SUM(1+guest_count),0)::integer AS total, COALESCE(SUM(guest_count),0)::integer AS guests FROM hoa_event_rsvps WHERE event_id=$1 AND status='going'",[id]);
+ if((settings.max!==null&&settings.max<count.total)||(!settings.guests&&count.guests>0)){await client.query('ROLLBACK');return res.status(409).json({error:'New settings conflict with existing RSVPs'});}
+ const {rows:[event]}=await client.query("UPDATE hoa_events SET title=$3,description=$4,address=$5,starts_at=$6,ends_at=$7,minimum_attendees=$8,maximum_attendees=$9,rsvp_enabled=$10,allow_guests=$11,rsvp_deadline=$12 WHERE id=$1 AND neighborhood_id=$2 RETURNING id,title,starts_at,ends_at",[id,req.boardNeighborhoodId,b.title.trim(),b.description.trim(),b.address.trim(),start,end,settings.min,settings.max,settings.enabled,settings.guests,settings.deadline]);
+ await client.query('COMMIT');return res.json({success:true,event});
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});return fail(res,e);}finally{if(client)client.release();}
+}
+async function remindEvent(req,res){
+ privateResponse(res);
+ if(!/^[1-9]\d{0,17}$/.test(req.params.eventId)||req.body?.confirm!==true)return res.status(400).json({error:'Confirm event notification first'});
+ try{
+ const {rows:[e]}=await pool.query("SELECT e.id,e.title,e.starts_at,n.name FROM hoa_events e JOIN hoa_neighborhoods n ON n.id=e.neighborhood_id WHERE e.id=$1 AND e.neighborhood_id=$2 AND e.organizer_type='board' AND e.status='published' AND e.ends_at>now()",[req.params.eventId,req.boardNeighborhoodId]);
+ if(!e)return res.status(404).json({error:'Current or upcoming board event not found'});
+ const summary=await require('../services/notificationService').notifyHoaEventPublished({eventId:e.id,neighborhoodId:req.boardNeighborhoodId,neighborhoodName:e.name,boardResidentId:req.boardResidentId,title:e.title,startsAt:e.starts_at,reminder:true});
+ return res.json({success:true,summary});
+ }catch(e){return fail(res,e);}
+}
+module.exports={dashboard,attendees,create,getOnboarding,setOnboarding,changeVendor,editEvent,remindEvent};
