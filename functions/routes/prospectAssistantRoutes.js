@@ -222,13 +222,14 @@ function marinaWelcomeHtml(body, balanced=false){
   return '<!doctype html><html><body style="margin:0;background:#e6f3fb"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e6f3fb"><tr><td align="center"><table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;background:white;font-family:Arial,Helvetica,sans-serif;color:#153348;font-size:16px;line-height:1.55"><tr><td style="background:#121c40;color:white;padding:20px;text-align:center">'+(balanced?'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed"><tr><td width="22%" align="center" valign="middle"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0"></td><td width="56%" align="center" valign="middle" style="font-size:20px;line-height:1.2;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="22%" align="center" valign="middle"><img src="'+tha+'" alt="THA Management logo" width="64" height="64" style="display:block;width:64px;height:64px;max-width:100%;margin:auto;border:0;border-radius:6px"></td></tr></table>':'<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="74" align="center"><img src="'+logo+'" alt="Clubhouse Links logo" width="64" style="width:64px;height:auto"></td><td align="center" style="font-size:24px;font-weight:bold">Clubhouse <span style="color:#29dce9">Links</span></td><td width="74" align="center"><img src="'+tha+'" alt="THA Management logo" width="64" style="width:64px;height:auto"></td></tr></table>')+'<p style="margin:12px 0 0">Marina Vista Estates &bull; THA Management</p></td></tr><tr><td style="padding:20px"><h1 style="font-size:25px;color:#17698e;line-height:1.2;margin:0 0 18px">Welcome to your new community management portal!</h1>'+lines.map(render).join('')+'</td></tr><tr><td style="background:#121c40;color:#fff;text-align:center;padding:20px"><strong>Bringing neighborhoods to life.</strong><br><span style="color:#29dce9;font-size:13px">Community Events &bull; Local Businesses &bull; Neighbors Connecting</span></td></tr></table></td></tr></table></body></html>';
 }
 function prospectPlainText(body){
-  if(!isAssured(body))return body;
-  return body.split(/\r?\n/).filter(line=>!/^\[(?:template:assured-followup-v1|poker-night|website-preview|board-dashboard|resident-onboarding|kickoff-event)\]$/.test(line)).map(line=>line.replace(/^## /,'')).join('\n');
+  if(!isAssured(body)&&!body.startsWith(MARINA_WELCOME_V1+'\n')&&!body.startsWith(MARINA_WELCOME_V2+'\n'))return body;
+  return body.split(/\r?\n/).filter(line=>!/^\[(?:template:[^\]]+|poker-night|website-preview|board-dashboard|resident-onboarding|kickoff-event|community-connections|clubhouse-poster)\]$/.test(line)).map(line=>line.replace(/^## /,'')).join('\n');
 }
 function prospectHtml(body){
   if(isAssured(body))return assuredHtml(body);
   if(body.startsWith(MARINA_WELCOME_V1+'\n'))return marinaWelcomeHtml(body);
   if(body.startsWith(MARINA_WELCOME_V2+'\n'))return marinaWelcomeHtml(body,true);
+  if(/^\[template:/i.test(body.trimStart()))throw Error('Unknown branded email template');
   const escapeHtml=value=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const linkify=line=>line.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,i)=>{
     if(i%2===0)return escapeHtml(part);
@@ -264,7 +265,7 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   const nodemailer=require('nodemailer');
   const transport=nodemailer.createTransport(config.options);
   const client=await pool.connect();
-  let d,attachments,cc;
+  let d,attachments,cc,renderedHtml;
   try{
     await client.query('BEGIN');
     const current=await client.query('SELECT * FROM sales_prospect_drafts WHERE id=$1 FOR UPDATE',[req.params.id]);
@@ -283,6 +284,8 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
     // checksum-verified, explicitly approved manual; no caller paths or URLs.
     try{attachments.push(...assuredInlineImages(d.body_text,attachments));}
     catch{await client.query('ROLLBACK');return res.status(409).json({error:'Approved Assured board portal manual required for inline screenshots'});}
+    try{renderedHtml=prospectHtml(d.body_text);if(/^\[template:/i.test(d.body_text.trimStart())&&(!renderedHtml.includes('<img ')||/\[template:|\[(?:website-preview|community-connections|poker-night|board-dashboard|resident-onboarding|kickoff-event|clubhouse-poster)\]/.test(renderedHtml)))throw Error('Incomplete branded rendering');}
+    catch{await client.query('ROLLBACK');return res.status(409).json({error:'Branded email rendering failed; no email sent'});}
     await lockRecipients(client,d.recipient,cc);
     const eligible=await client.query("SELECT p.id FROM sales_prospects p JOIN sales_prospect_verified_recipients v ON v.prospect_id=p.id AND v.is_active=true WHERE p.id=$1 AND v.email=$2 AND p.status NOT IN ('won','lost','closed')",[d.prospect_id,d.recipient]);
     const duplicate=await client.query("SELECT id FROM sales_prospect_drafts WHERE id<>$1 AND recipient=$2 AND subject=$3 AND body_text=$4 AND status IN ('sending','sent','uncertain') LIMIT 1",[d.id,d.recipient,d.subject,d.body_text]);
@@ -313,7 +316,7 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
           from:{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from},
           to:d.recipient,cc:cc.map(x=>x.email),replyTo:config.from,
           envelope:{from:config.from,to:[c.email]},messageId:copyId,
-          subject:d.subject,html:prospectHtml(d.body_text),...(isAssured(d.body_text)?{}:{text:d.body_text}),
+          subject:d.subject,html:renderedHtml,...(isAssured(d.body_text)?{}:{text:prospectPlainText(d.body_text)}),
           headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'},
           attachments,disableFileAccess:true,disableUrlAccess:true
         });
@@ -346,7 +349,7 @@ router.post('/drafts/:id/send',auth(true),sendAuth,valid,wrap(async(req,res)=>{
   // Once claimed, any ambiguous SMTP or persistence failure blocks automatic retry.
   const messageId='<prospect-draft-'+d.id+'@'+config.from.split('@')[1]+'>';
   try{
-    const info=await transport.sendMail({from:provider==='zeptomail'?{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from}:config.from,to:d.recipient,...(cc.length?{cc:cc.map(c=>c.email)}:{}),subject:d.subject,html:prospectHtml(d.body_text),...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{text:prospectPlainText(d.body_text)}),messageId,attachments,disableFileAccess:true,disableUrlAccess:true});
+    const info=await transport.sendMail({from:provider==='zeptomail'?{name:process.env.ZEPTOMAIL_FROM_NAME||'Evan Ligon | Clubhouse Links',address:config.from}:config.from,to:d.recipient,...(cc.length?{cc:cc.map(c=>c.email)}:{}),subject:d.subject,html:renderedHtml,...(provider==='zeptomail'?{headers:{'X-TM-OPEN-TRACK':'true','X-TM-CLICK-TRACK':'true'}}:{text:prospectPlainText(d.body_text)}),messageId,attachments,disableFileAccess:true,disableUrlAccess:true});
     const accepted=new Set(Array.isArray(info.accepted)?info.accepted.map(x=>String(x).toLowerCase()):[]);
     if(![d.recipient,...cc.map(c=>c.email)].every(a=>accepted.has(a))||(info.rejected||[]).length)throw Error('Recipient acceptance uncertain');
     const db=await pool.connect();
