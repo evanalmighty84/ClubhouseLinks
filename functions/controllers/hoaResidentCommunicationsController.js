@@ -11,7 +11,10 @@ async function history(req,res){
  respond(res);
  try{
   const result=await pool.query("SELECT c.id,c.campaign_id,c.resident_id,c.channel,c.recipient,c.subject,c.is_test,c.status,c.prepared_at,c.confirmed_at,r.first_name,r.last_name FROM hoa_resident_communications c LEFT JOIN hoa_residents r ON r.id=c.resident_id AND r.neighborhood_id=c.neighborhood_id WHERE c.neighborhood_id=$1 ORDER BY c.prepared_at DESC,c.id DESC LIMIT 1001",[req.boardNeighborhoodId]);
-  res.json({records:result.rows.slice(0,1000),possibly_truncated:result.rows.length>1000,announcement_receipts_supported:false});
+  // Independent of the recent history limit. Match the resident's current contact,
+  // not a previous address, and never count internal tests or prepared drafts.
+  const sent=await pool.query("SELECT r.id,c.channel,MAX(c.confirmed_at) AS confirmed_at FROM hoa_residents r JOIN hoa_resident_communications c ON c.resident_id=r.id AND c.neighborhood_id=r.neighborhood_id WHERE r.neighborhood_id=$1 AND c.is_test=FALSE AND c.status='sent_manual' AND ((c.channel='email' AND lower(trim(r.email))=c.recipient) OR (c.channel='sms' AND right(regexp_replace(coalesce(r.phone,''),'[^0-9]','','g'),10)=right(c.recipient,10))) GROUP BY r.id,c.channel",[req.boardNeighborhoodId]);
+  res.json({records:result.rows.slice(0,1000),possibly_truncated:result.rows.length>1000,resident_sent:sent.rows,announcement_receipts_supported:false});
  }catch(e){return failed(res,e);}
 }
 async function prepare(req,res){
