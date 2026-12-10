@@ -6,8 +6,8 @@ const Gelu = "https://res.cloudinary.com/drna15e8q/image/upload/v1796094056/gelu
 const videoBase = "https://res.cloudinary.com/drna15e8q/video/upload/";
 const communityClips = [
     { id: "image-to-video/i2v_c1ea6288810b4eccbd47b1209ccbd300", title: "Wine & game night", caption: "Make the clubhouse a place to connect." },
-    { id: "image-to-video/i2v_c4d22c90689b4e208c26795395544d70", title: "Neighborhood experiences", caption: "Bring neighbors together through shared experiences." },
-    { id: "image-to-video/i2v_9b7b46544f434a369042dc7bdbc9fc5c", title: "Community connections", caption: "Create lasting memories close to home." },
+    { id: "image-to-video/i2v_c4d22c90689b4e208c26795395544d70", title: "Outdoor Movie Night", caption: "Enjoy a movie under the stars.", zoom: 1.20 },
+    { id: "image-to-video/i2v_9b7b46544f434a369042dc7bdbc9fc5c", title: "Poker Sign Up", caption: "Join your neighbors for poker night.", zoom: 1.35 },
 ];
 const features = [
     ["phone", "Resident app", "Discover events, RSVP, connect with neighbors and request local services."],
@@ -61,11 +61,11 @@ export default function LeadStormHero() {
                         </div>
                     </motion.div>
                     <div className="cl-video-card">
-                        <div className="cl-video-frame">
-                            {!videoFailed ? <video key={videoId} ref={video} src={`${videoBase}f_mp4,q_auto/${videoId}.mp4`} poster={`${videoBase}so_0,f_jpg,q_auto/${videoId}.jpg`} autoPlay={!reduceMotion || playing} muted playsInline onEnded={advanceClip} preload="metadata" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setVideoFailed(true)} aria-label={clip.title}/> : <iframe key={videoId} title={clip.title} src={`https://player.cloudinary.com/embed/?cloud_name=drna15e8q&public_id=${encodeURIComponent(videoId)}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen />}
+                        <div className="cl-video-frame" style={{overflow: "hidden"}}>
+                            {!videoFailed ? <video key={videoId} ref={video} style={{transform: `scale(${clip.zoom || 1})`, transformOrigin: "center"}} src={`${videoBase}f_mp4,q_auto/${videoId}.mp4`} poster={`${videoBase}so_0,f_jpg,q_auto/${videoId}.jpg`} autoPlay={!reduceMotion || playing} muted playsInline onEnded={advanceClip} preload="metadata" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onError={()=>setVideoFailed(true)} aria-label={clip.title}/> : <iframe key={videoId} title={clip.title} src={`https://player.cloudinary.com/embed/?cloud_name=drna15e8q&public_id=${encodeURIComponent(videoId)}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen />}
                             {!videoFailed && <button className="cl-video-control" onClick={toggleVideo} aria-label={playing ? "Pause community video" : "Play community video"}>{playing ? "Ⅱ" : "▶"}</button>}
                         </div>
-                        <div className="cl-video-caption"><span>COMMUNITY EXPERIENCES</span><strong>{clip.title}</strong><small>{clip.caption}</small></div>
+                        <div className="cl-video-caption" style={{minHeight: "104px", alignContent: "start"}}><span>COMMUNITY EXPERIENCES</span><strong>{clip.title}</strong><small>{clip.caption}</small></div>
                     </div>
                 </div>
                 <div className="cl-values"><span>Neighborhood events</span><span>Resident connections</span><span>Local partnerships</span></div>
