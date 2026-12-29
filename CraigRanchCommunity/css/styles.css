@@ -403,3 +403,7 @@ nav a{color:#5e2830}.nav-cta,.menu{background:#fbd7da;color:#652530}
 .announcement-media,.error-callout{background:#fce7e9;border-color:#e9b8be}
 footer{color:#765057;border-color:#edc5c9}
 @media(max-width:980px){nav{background:#fff0f1}}@media(max-width:640px){.hero-overlay{background:linear-gradient(180deg,rgba(255,240,240,.9),rgba(255,240,240,.72))}}
+
+/* Text-only announcements use the full card. */
+#announcements.cards article.announcement-card.text-only{grid-template-columns:minmax(0,1fr)}
+#announcements.cards article.announcement-card.text-only .announcement-copy{max-width:74ch}

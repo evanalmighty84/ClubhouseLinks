@@ -9,11 +9,24 @@ const safeUrl = (v) => {
     return null;
   }
 };
+// Illustrative preview artwork for each known event topic; published feed URLs take precedence.
+const previewArtwork = new Map([
+  ['Clubhouse Links Community Launch', 'https://www.clubhouselinks.com/CraigRanchCommunity/assets/neighborhood.webp'],
+  ['Ice Cream & Cocoa at the Pool', 'https://res.cloudinary.com/duz4vhtcn/image/upload/v1796881578/clubhouse_hoa_events/ziyojwubdmxddgbcwkz7.jpg'],
+  ['Neighborhood Game Night', 'https://res.cloudinary.com/drna15e8q/image/upload/v1796898250/Cozy_Poker_Night_with_Friends_woftdf.png'],
+  ['Community Food Truck Evening', 'https://res.cloudinary.com/duz4vhtcn/image/upload/v1796882141/clubhouse_hoa_events/fxce0zvc2t89mrxra5st.jpg']
+]);
+const announcementArtwork = new Map([
+  ['Welcome to Clubhouse Links', 'https://www.clubhouselinks.com/CraigRanchCommunity/assets/logo.webp'],
+  ['Stay Connected in 2027', 'https://res.cloudinary.com/drna15e8q/image/upload/v1796865211/Clubhouse_Links_Community_Connections_vohj7d.png'],
+  ['Neighborhood Services & Group Savings', 'https://www.clubhouselinks.com/CraigRanchCommunity/assets/bird.webp']
+]);
+function sampleTitle(title){return String(title||'').replace(/^Sample:\s*/i,'');}
 function renderCard(item, type) {
   const stampValue = item.starts_at || item.published_at || item.updated_at;
   const stamp = stampValue ? new Date(stampValue).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const link = safeUrl(item.url);
-  const image = safeUrl(item.image_url);
+  const image = safeUrl(item.image_url) || safeUrl(previewArtwork.get(sampleTitle(item.title)));
   const photo = image?.startsWith('https://') ? `<img class="event-image" src="${escapeHtml(image)}" alt="" loading="lazy">` : '';
   return `<article>
     ${photo}
@@ -32,7 +45,7 @@ function renderAnnouncementCard(item) {
   const stamp = stampDate && !Number.isNaN(stampDate.getTime())
     ? stampDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
     : '';
-  const image = safeUrl(item.image_url);
+  const image = safeUrl(item.image_url) || safeUrl(announcementArtwork.get(item.title));
   const link = safeUrl(item.url);
   const isAppStore = link && new URL(link).hostname === 'apps.apple.com';
   const title = escapeHtml(item.title || 'Community announcement');
@@ -40,7 +53,7 @@ function renderAnnouncementCard(item) {
   const imageHtml = image?.startsWith('https://')
     ? `<div class="announcement-media"><img class="announcement-image" src="${escapeHtml(image)}" alt="${title === 'Community announcement' ? 'Community announcement' : title}" loading="lazy"></div>`
     : '';
-  return `<article class="announcement-card">
+  return `<article class="announcement-card${imageHtml ? '' : ' text-only'}">
     ${imageHtml}
     <div class="announcement-copy">
       <span class="meta">Sample announcement ${escapeHtml(stamp)}</span>
@@ -77,6 +90,13 @@ function applyContent(data) {
   $('#announcements').innerHTML = announcements.length ? announcements.map(renderAnnouncementCard).join('') : '<p class="muted">No announcements published yet.</p>';
   $('#events-list').innerHTML = events.length ? events.map((x) => renderCard(x, 'Sample event')).join('') : '<p class="muted">No community events published yet.</p>';
   $('#resource-list').innerHTML = renderVendors(vendors);
+  document.querySelectorAll('#announcements img, #events-list img').forEach(img=>{
+    img.addEventListener('error',()=>{
+      const media=img.closest('.announcement-media');
+      if(media){media.closest('.announcement-card')?.classList.add('text-only');media.remove();}
+      else img.remove();
+    }, {once:true});
+  });
 }
 function setFallback() {
   $('#announcements').innerHTML = '<div class="error-callout"><strong>Community updates will appear here.</strong><p>The community feed is temporarily unavailable. Please try again later.</p></div>';
