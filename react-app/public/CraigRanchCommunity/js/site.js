@@ -14,7 +14,7 @@ function renderCard(item, type) {
   const stamp = stampValue ? new Date(stampValue).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const link = safeUrl(item.url);
   const image = safeUrl(item.image_url);
-  const photo = image?.startsWith('https://') ? `<img class="${type === 'Event' ? 'event-image' : 'announcement-image'}" src="${escapeHtml(image)}" alt="" loading="lazy">` : '';
+  const photo = image?.startsWith('https://') ? `<img class="event-image" src="${escapeHtml(image)}" alt="" loading="lazy">` : '';
   return `<article>
     ${photo}
     <span class="meta">${type} ${escapeHtml(stamp)}</span>
@@ -92,4 +92,5 @@ document.addEventListener('DOMContentLoaded', async () => {
     menu.setAttribute('aria-expanded', String(open));
   });
   applyContent(window.CraigDemo.getContent());
+  applyContent(await window.CraigDemo.loadContent());
 });
