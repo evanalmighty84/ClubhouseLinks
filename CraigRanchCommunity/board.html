@@ -2,7 +2,7 @@
 <a href="./index.html">← Community website</a>
 <h1>Craig Ranch Board Portal</h1>
 <p>Resident management · Powered by Clubhouse Links</p>
-<div class="demoNotice"><img class="demoBird" src="assets/bird.webp" alt="" aria-hidden="true"><strong>Interactive CMA Management demonstration.</strong> All residents, RSVPs, vendors and communications are fictional. No real data, account sign-in or external messages. Changes remain in this browser session.</div>
+<div class="demoNotice"><img class="demoBird" src="assets/bird.webp" alt="" aria-hidden="true"><strong>Interactive CMA Management demonstration.</strong> The events and announcements may come from the Craig Ranch public preview feed. All residents, RSVP examples, vendors and communications are fictional. No account sign-in or external messages. Changes remain in this browser session.</div>
 <section id="login"><h2>Board portal demonstration</h2><p>Preview the management experience that would be available to authorized board members and community managers after onboarding.</p><button id="enter">Explore demo board portal</button></section>
 <div id="status" role="status" aria-live="polite"></div>
 <div id="portal" hidden><button id="logout">Exit preview</button><button id="reset" class="neutralBtn">Reset sample data</button>
@@ -16,4 +16,4 @@
 <div id="page-vendors" class="portalPage" hidden><section><h2>Community vendors</h2><p>Example categories, not approved vendors. The actual directory will reflect the HOA's selections.</p><div id="vendorList"></div></section></div>
 <div id="page-workorders" class="portalPage" hidden><section><h2>Resident work orders</h2><p>The live service request dashboard is not connected in this preview. In the production app, residents can request services from participating vendors.</p></section></div>
 <div id="page-communications" class="portalPage" hidden><section><h2>Resident Communications Center</h2><p>Illustrative communication history. Prepared means a draft has been prepared; it does not indicate delivery.</p><label>Filter history<select id="commFilter"><option value="all">All communications</option><option value="email">Emails</option><option value="sms">Texts</option></select></label><div class="scroll"><table><thead><tr><th>Recipient</th><th>Channel</th><th>Subject</th><th>Status</th></tr></thead><tbody id="commRows"></tbody></table></div></section></div>
-</div></main><script src="js/demo-data.js" defer></script><script src="js/board.js" defer></script></body></html>
+</div></main><script src="js/demo-data.js?v=2" defer></script><script src="js/board.js?v=2" defer></script></body></html>
